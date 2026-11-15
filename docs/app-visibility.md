@@ -153,15 +153,19 @@ is deliberately honest — see the probe below.
 | Plasma | Application Dashboard | **not measured** — not enabled in the default Plasma session |
 | GNOME | App grid ("Show Applications") | **honours `OnlyShowIn`** — measured 2026-11-15: always + GNOME-only shown, KDE-only hidden |
 | GNOME | Super-key search | **honours `OnlyShowIn`** — measured 2026-11-15: always + GNOME-only shown, KDE-only hidden |
-| Hyprland/niri | fuzzel | works only with `filter-desktop=yes` (default `no`, verified in `man 5 fuzzel.ini`) |
-| Hyprland/niri | wofi / rofi | **not measured** — no Hyprland/niri session in the VM |
+| Hyprland/niri | fuzzel | **honours `OnlyShowIn` only with filtering enabled** — measured 2026-11-15 in a Hyprland session: default shows all three probe entries; `--filter-desktop` (or `filter-desktop=yes`) shows only the always entry |
+| Hyprland/niri | wofi (`--show drun`) | **honours `OnlyShowIn`** — measured 2026-11-15: always entry shown, KDE/GNOME-only entries hidden |
+| Hyprland/niri | rofi (`-show drun`) | **honours `OnlyShowIn`** — measured 2026-11-15: always entry shown, KDE/GNOME-only entries hidden |
 | Hyprland/niri | waybar custom menus | depends on the module; `wlr/workspaces`-style menus usually bypass it |
 
 Measured with `deswitch probe` on an Arch cloud VM (KDE core 469 packages, then
 GNOME core 127 new packages), screenshots taken from the QEMU console. The
-cross-check was GIO's own `should_show()` with `XDG_CURRENT_DESKTOP=KDE` and
-`XDG_CURRENT_DESKTOP=GNOME`: it reported exactly the expected three-way truth
-table, which confirms the mechanism independently of the UI.
+Hyprland rows were measured in a separate Hyprland session with fuzzel 1.15,
+wofi 1.5.3 and rofi 2.1.1 (native Wayland), launched with
+`XDG_CURRENT_DESKTOP=Hyprland`. The cross-check was GIO's own `should_show()`
+with `XDG_CURRENT_DESKTOP=KDE` and `XDG_CURRENT_DESKTOP=GNOME`: it reported
+exactly the expected three-way truth table, which confirms the mechanism
+independently of the UI.
 
 Two measurement traps found on the real host:
 
@@ -177,8 +181,9 @@ Two measurement traps found on the real host:
   result.
 
 The 2026-11-15 development host has neither Plasma nor a GNOME session; these
-measurements come from the test VM. Hyprland/niri rows still need a real
-compositor session. Do not promote an expectation to a measurement.
+measurements come from the test VM. The Hyprland launchers are measured now;
+waybar custom menus and the Plasma application dashboard remain unmeasured. Do
+not promote an expectation to a measurement.
 
 Nested sessions: Hyprland does not overwrite an already-set
 `XDG_CURRENT_DESKTOP`, so launching Hyprland from inside Plasma keeps `KDE` and

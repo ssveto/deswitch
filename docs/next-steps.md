@@ -17,11 +17,12 @@ $ QT_QPA_PLATFORM=offscreen .venv/bin/python -m deswitch.gui   # starts, resolve
 $ scripts/package.sh                     # needs the makedepends; writes dist/
 ```
 
-Eight commits exist: `daf6a84` (skeleton), `3a64303` (pre-milestone baseline),
-`5947e13` (apps sync, detect hardening, validation), `6155068` (event parser,
-layering tests), `f9e62b3` (VM harness), `c18ecaa` (GUI plus the fixes from VM
-verification), `022006e` (packaging, CI, helper root guard) and the docs commit
-that follows this handoff.
+Eight commits establish the baseline: `daf6a84` (skeleton), `3a64303`
+(pre-milestone baseline), `5947e13` (apps sync, detect hardening, validation),
+`6155068` (event parser, layering tests), `f9e62b3` (VM harness), `c18ecaa` (GUI
+plus the fixes from VM verification), `022006e` (packaging, CI, helper root
+guard) and `123ebb3` (packaging docs). The checksum and launcher-probe commits
+follow; `git log --oneline` is authoritative.
 
 Current state:
 
@@ -252,14 +253,22 @@ agent path was verified in the later packaging session (below).
   the read-only integration checks; and an Arch `base-devel` job that builds the
   package as a non-root user, installs it, runs `pkaction` and validates the
   desktop entry.
+- Checksums: `scripts/package.sh` builds a deterministic archive from the
+  tracked build inputs (fixed mtime/owner/gzip time), verifies `sha256sums[0]`
+  and offers `--update-checksums` for source changes. All five PKGBUILD entries
+  are real sums, no `SKIP` remains.
+- Launcher probe: in a Hyprland session (fuzzel 1.15, wofi 1.5.3, rofi 2.1.1,
+  `XDG_CURRENT_DESKTOP=Hyprland`), fuzzel shows all three probe entries by
+  default and filters correctly with `--filter-desktop`; wofi `--show drun` and
+  rofi `-show drun` filter by default. Recorded in `docs/app-visibility.md`.
 
 ### Not verified on the development host
 
-- Hyprland/niri launchers (`fuzzel`, `wofi`, `rofi`) — no compositor session was
-  available in the VM.
 - The host itself still has no KDE/GNOME packages and no state file, so all
   package/session checks above were done in the VM. A1/A5 were therefore not
   repeated against the packaged install on a physical machine.
+- The Plasma application dashboard and waybar custom menus (see
+  `docs/app-visibility.md`).
 
 ## Remaining work
 
@@ -282,17 +291,21 @@ Done:
   VM.
 - GUI apply through the real `polkit-kde-agent` in a Plasma Wayland seat
   (GNOME recommended, 155 packages), including the full state/status result.
+- Real checksums in the PKGBUILD, verified against a deterministic source
+  archive by `scripts/package.sh`.
+- Hyprland launcher measurements for fuzzel, wofi and rofi.
 - CI covers ruff/unit, offscreen GUI tests, Arch integration and a package
   build/install.
 
 Remaining, all release hygiene rather than code:
 
-- Replace the `SKIP` checksums in `packaging/PKGBUILD` with real sums before
-  publishing the package anywhere.
-- Push and confirm the CI jobs; the package job is the end-to-end PKGBUILD test.
+- Push the branch and confirm the CI jobs; the package job is the end-to-end
+  PKGBUILD test. This checkout has no GitHub credentials (HTTPS has no helper,
+  `git@github.com` rejects the key), so the push was not possible here.
 - Re-check A1/A5 on a physical host only if the package layout differs from the
   wheel/package installs used here.
-- Probe the Hyprland/niri launchers in a real compositor session.
+- The Plasma application dashboard and waybar custom menus remain unmeasured
+  (not launchers with a stable filter path).
 
 ## Known traps / invariants
 
@@ -353,8 +366,8 @@ Remaining, all release hygiene rather than code:
 2. `.venv/bin/pytest -q && .venv/bin/pytest -q -m integration && .venv/bin/ruff check .`
 3. Read `docs/architecture.md`, `docs/app-visibility.md`, this file, and
    `tests/conftest.py`.
-4. Pick the next task from "Remaining work" (release checksums, push/CI, the
-   Hyprland/niri launcher probe) unless a regression surfaced.
+4. Push with credentials and watch the CI jobs; otherwise the code work is
+   complete. Re-run the VM checks only if a regression surfaced.
 5. After each sub-task: run the narrow test file, then the full suite and ruff.
 6. Do not run real `install`/`remove` on the host; use `scripts/vm/`.
 
@@ -366,10 +379,13 @@ Remaining, all release hygiene rather than code:
   baseline.
 - ✅ `apps sync` exercised against a real KDE + GNOME install: second run writes
   nothing, `apps undo` removes every deswitch-written file.
-- ✅ Launcher probe table contains observations, not expectations.
+- ✅ Launcher probe table contains observations, not expectations, including
+  fuzzel/wofi/rofi in a Hyprland session.
 - ✅ Package builds and installs the CLI, GUI, helper, polkit action and desktop
-  entry; real `pkexec` authentication is exercised from a seat session.
+  entry; real `pkexec` authentication is exercised from a seat session, and all
+  PKGBUILD checksums are pinned and verified by `scripts/package.sh`.
 - ✅ CI covers ruff + unit on every push, an offscreen GUI job, Arch integration
-  checks and a package build/install.
+  checks and a package build/install. The workflow has not run on GitHub yet
+  because this checkout has no push credentials.
 - ✅ Source-level conflict and generic-tool ownership findings are decided.
 - ✅ Full unit suite + integration checks + ruff green.

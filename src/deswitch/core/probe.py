@@ -32,7 +32,8 @@ CHECKLIST: tuple[str, ...] = (
     "Plasma: application dashboard",
     "GNOME: app grid ('Show Applications')",
     "GNOME: Super-key search",
-    "Hyprland/niri: fuzzel/wofi/rofi (needs the launcher's OnlyShowIn filter enabled)",
+    "Hyprland/niri: fuzzel (filtering is off by default; use --filter-desktop)",
+    "Hyprland/niri: wofi or rofi drun (filtering is on by default)",
 )
 
 
