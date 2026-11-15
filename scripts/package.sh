@@ -72,7 +72,7 @@ elif [[ $EXPECTED != "$SOURCE_SUM" ]]; then
 fi
 
 cp "$PKGBUILD" "$PKG_DIR/deswitch.desktop" "$PKG_DIR/deswitch.svg" \
-    "$PKG_DIR/org.deswitch.policy" "$ROOT/LICENSE" "$TARBALL" "$STAGE/"
+    "$PKG_DIR/org.deswitch.policy" "$ROOT/LICENSE" "$STAGE/"
 
 (cd "$STAGE" && makepkg --force --cleanbuild "${MAKEPKG_ARGS[@]}")
 
