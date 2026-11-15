@@ -1,0 +1,26 @@
+#cloud-config
+# Test-only VM. Passwordless sudo is deliberate: the harness drives package
+# transactions over SSH. Never reuse this seed outside a throwaway VM.
+hostname: deswitch-vm
+preserve_hostname: false
+users:
+  - name: sveto
+    groups: [wheel]
+    sudo: "ALL=(ALL) NOPASSWD:ALL"
+    shell: /bin/bash
+    lock_passwd: false
+    ssh_authorized_keys:
+      - "@SSH_KEY@"
+ssh_pwauth: true
+chpasswd:
+  expire: false
+  users:
+    - {name: sveto, password: deswitch, type: text}
+disable_root: true
+growpart:
+  mode: auto
+  devices: ["/"]
+  ignore_growroot_disabled: false
+resize_rootfs: true
+runcmd:
+  - [systemctl, enable, --now, sshd]
