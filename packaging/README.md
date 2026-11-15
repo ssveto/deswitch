@@ -25,13 +25,27 @@ scripts/package.sh
 sudo pacman -U dist/deswitch-0.1.0-1-any.pkg.tar.zst
 ```
 
-`scripts/package.sh` archives `HEAD` (the tree must be clean), stages it with
-the PKGBUILD and the static files, runs `makepkg`, and copies the package into
-`dist/`. Arguments after the script name are passed to `makepkg`, for example
-`--nodeps` when the build tools are already on `PATH`.
+`scripts/package.sh` builds a deterministic source archive from the tracked
+build inputs (`pyproject.toml`, `README.md`, `LICENSE`, `src/`) with fixed
+mtimes, owners and gzip timestamp. That archive's checksum depends only on those
+files, so the PKGBUILD can pin a real `sha256` while packaging and docs still
+change between releases. The script verifies `sha256sums[0]` before calling
+`makepkg`; after a source change, run:
 
-The `sha256sums` in the PKGBUILD are `SKIP` because the source is a local
-archive. Replace them with real sums before publishing the package.
+```console
+scripts/package.sh --update-checksums   # rewrites packaging/PKGBUILD
+git commit packaging/PKGBUILD
+scripts/package.sh
+```
+
+The tree must be clean, because the package is built from `HEAD`. Arguments
+after the script name are passed to `makepkg`, for example `--nodeps` when the
+build tools are already on `PATH`.
+
+The source archive is generated into the staging directory, so a release that
+is published outside this checkout must ship `deswitch-0.1.0.tar.gz` next to the
+PKGBUILD. The static files are checksummed the same way; `--update-checksums`
+covers all five entries.
 
 ## Verify
 

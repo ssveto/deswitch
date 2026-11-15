@@ -21,8 +21,8 @@ source=(
   'org.deswitch.policy'
   'LICENSE'
 )
-# scripts/package.sh builds from a local archive. Replace every SKIP with a real
-# checksum before publishing the package anywhere.
+# scripts/package.sh verifies these against the deterministic source archive.
+# Run it with --update-checksums after changing a build input.
 sha256sums=('SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP')
 
 build() {
