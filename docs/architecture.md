@@ -56,6 +56,13 @@ could disagree with happens before the password prompt.
   the user**, after the transaction, by `deswitch apps sync`.
 - No `shell=True` anywhere; argv lists only.
 
+The packaged `deswitch-helper` is root-owned but not setuid. `pkexec` runs it
+through the polkit action `org.deswitch.helper`, whose
+`org.freedesktop.policykit.exec.path` annotation limits elevation to that exact
+binary; `auth_admin_keep` shares one timestamp between a GUI apply and a
+follow-up remove. Invoked as a user, the helper refuses before touching pacman
+or the state file. See [`packaging/README.md`](../packaging/README.md).
+
 ### Event protocol (helper → caller, stdout, one JSON object per line)
 
 ```json
@@ -103,6 +110,10 @@ and per-file changes).
 The only core call on the UI thread is reading the bundled profile TOMLs (a few
 KiB); everything that shells out is a child process, so a long `plan` or a slow
 transaction never freezes the window.
+
+The packaged path was verified end to end in the VM: a Plasma Wayland seat with
+`polkit-kde-agent`, the GUI started from `~/.config/autostart`, and a GNOME
+install authenticated through the graphical agent before the helper ran.
 
 **Cancellation.** The Cancel button terminates the GUI's child process and kills
 it after five seconds. `pkexec` may not forward the signal to the elevated
@@ -238,4 +249,4 @@ Exit codes: `0` ok, `1` failed, `2` bad request, `3` locked, `4` snapshot failed
 4. VM harness: A2–A4 (session appears, login, package baseline restored)
 5. ✅ sync: `apps sync` / `apps undo` — `OnlyShowIn` overrides + `<desktop>-mimeapps.list`
 6. ✅ GUI: plan view → confirm → QProcess progress → verify
-7. PKGBUILD: `/usr/bin/deswitch`, root-owned helper, polkit action, `.desktop` entry
+7. ✅ PKGBUILD: `/usr/bin/deswitch`, root-owned helper, polkit action, `.desktop` entry

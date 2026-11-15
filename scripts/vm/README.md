@@ -52,3 +52,17 @@ removes the overlay and seed only.
 The seed enables passwordless sudo and SSH key login for a throwaway test user.
 The VM has no inbound network beyond the host-forwarded SSH port and must not be
 used for anything else. `vm.sh reset` is the way to throw it away.
+
+## Testing the GUI and polkit in the seat
+
+A process started over SSH is not part of the graphical session, so polkit's
+`allow_active` rule does not apply to it. For seat tests:
+
+1. `vm.sh up --graphical` and install a desktop (sddm + Plasma works).
+2. Enable sddm autologin in `/etc/sddm.conf.d/autologin.conf`.
+3. Drop a launcher in `~/.config/autostart/` so the GUI starts inside the
+   session.
+4. Drive it over VNC on `127.0.0.1:5901` (for example with `vncdotool`), or use
+   `vm.sh monitor 'sendkey ...'`; `vm.sh shot` captures the framebuffer.
+
+The polkit agent (`polkit-kde-agent`) is part of the KDE core profile.

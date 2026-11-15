@@ -1,32 +1,38 @@
 # Next steps
 
-Handoff for a fresh session. Baseline: 2026-11-15, after milestone 1
-(`apps sync`/`apps undo`/MIME), milestone 2 (`detect` hardening), milestone 3
-(profile/state validation) and milestone 4 (GUI).
+Handoff for a fresh session. Baseline: 2026-11-15, after milestones 1–5
+(`apps sync`/`apps undo`/MIME, `detect` hardening, profile/state validation, the
+GUI, and packaging + seat verification).
 
 ## Baseline
 
 ```console
 $ cd /ssd/GitHub/deswitch
-$ .venv/bin/pytest -q                    # 405 unit tests, no pacman/network
+$ .venv/bin/pytest                       # 408 unit tests, no pacman/network
 $ .venv/bin/pytest -q -m integration     # 3 read-only checks against real pacman
 $ .venv/bin/ruff check .                 # clean
 $ .venv/bin/deswitch plan kde --tier core
 $ .venv/bin/deswitch apps sync --dry-run # 0 changes on a host with no state.json
 $ QT_QPA_PLATFORM=offscreen .venv/bin/python -m deswitch.gui   # starts, resolves plans
+$ scripts/package.sh                     # needs the makedepends; writes dist/
 ```
 
-Four commits exist: `daf6a84` (skeleton), `3a64303` (pre-milestone baseline),
-`5947e13` (apps sync, detect hardening, validation) and `6155068` (event parser,
-layering tests). Commit the milestone 4 work before branching.
+Eight commits exist: `daf6a84` (skeleton), `3a64303` (pre-milestone baseline),
+`5947e13` (apps sync, detect hardening, validation), `6155068` (event parser,
+layering tests), `f9e62b3` (VM harness), `c18ecaa` (GUI plus the fixes from VM
+verification), `022006e` (packaging, CI, helper root guard) and the docs commit
+that follows this handoff.
 
 Current state:
 
 - Implemented: `detect`, `plan`, `probe`, `install`, `remove`, `status`,
   `apps sync`, `apps undo`, the privileged helper (`apply`/`remove`),
-  state/journal/lock, plan-time group expansion, display-manager policy, and the
-  GUI.
-- Stubbed: packaging.
+  state/journal/lock, plan-time group expansion, display-manager policy, the
+  GUI, the PKGBUILD and CI.
+- Packaging: `packaging/PKGBUILD` installs the three scripts, the polkit action,
+  the desktop entry, the icon and the license. `scripts/package.sh` builds from
+  `HEAD`. `.github/workflows/ci.yml` runs ruff/unit, offscreen GUI tests, Arch
+  integration checks and a package build/install.
 - Tests: `tests/conftest.py` isolates `HOME`/XDG, blocks real subprocesses and
   network by default, and gates host checks behind `integration`/`network`.
   GUI tests are skipped unless PySide6 is importable; they may start only a
@@ -53,7 +59,7 @@ Current state:
 5. **Manifest is the only authority for deletion.** `apps undo` deletes a file
    only if the recorded hash still matches; `--force` is the explicit override.
 
-## Landed in this session
+## Landed before this session
 
 ### App visibility (`core/apps.py`, `core/overrides.py`, `cli.py`)
 
@@ -208,28 +214,61 @@ Findings from the real host and their disposition:
 agent authenticated the test user, and the full `deswitch install hyprland
 --tier core --yes` → pkexec → helper path completed. The matching
 `deswitch remove hyprland --yes` restored the pre-install package set exactly
-(369 → 194 after removing the 175 recorded packages). A polkit **graphical**
-agent (the GUI path) was not exercised because the desktops had already been
-removed; that remains.
+(369 → 194 after removing the 175 recorded packages). The polkit **graphical**
+agent path was verified in the later packaging session (below).
+
+### Milestone 5: packaging, CI and the graphical polkit path
+
+- `packaging/PKGBUILD`, `deswitch.desktop`, `deswitch.svg` and
+  `org.deswitch.policy` are installed under `/usr`. The polkit action is
+  `org.deswitch.helper`, uses `auth_admin_keep` and carries
+  `org.freedesktop.policykit.exec.path=/usr/bin/deswitch-helper` so elevation
+  cannot fall back to the generic `org.freedesktop.policykit.exec` action.
+- `scripts/package.sh` archives `HEAD` (the tree must be clean), stages it with
+  the static files, runs `makepkg` and copies the package into `dist/`. It
+  refuses a `pkgver` that differs from `src/deswitch/__init__.py`.
+- Locally the package built with `makepkg --nodeps` and temporary build tools;
+  the extracted tree ran `deswitch --version`, `deswitch detect`, the no-display
+  GUI hint and the helper's `not_root` refusal. Nothing was installed on the
+  host.
+- In the VM, the wheel that `provision.sh` had installed was uninstalled first
+  (a pip copy conflicts with `pacman -U`), then the package was installed.
+  `pkaction --action-id org.deswitch.helper --verbose` showed the exec.path
+  annotation; `deswitch detect` and the profile set worked from `/usr/bin`.
+- `deswitch-gui` now goes through `deswitch.gui.__main__`, so a missing PySide6
+  prints the package hint instead of importing `window` (which imports Qt) and
+  raising a traceback. The helper refuses a non-root direct invocation with a
+  `not_root` JSON event and exit 2.
+- Seat test: sddm autologin into Plasma Wayland, `polkit-kde-agent` running, and
+  the GUI started from `~/.config/autostart` so its process belongs to the seat
+  session. The Install tab resolved GNOME recommended (155 packages, 221.2 MiB,
+  sddm kept); after the in-window confirmation the polkit agent showed
+  "Authentication is required to change installed desktop environments".
+  Typing the test password completed the transaction through pkexec and the
+  helper: the GUI reached 100% / "Finished", and `deswitch status` reported
+  `gnome complete recommended 155 0 yes`.
+- CI (`.github/workflows/ci.yml`): ruff + unit on Python 3.11 and 3.13; an
+  offscreen GUI job with PySide6; an Arch container that runs the unit suite and
+  the read-only integration checks; and an Arch `base-devel` job that builds the
+  package as a non-root user, installs it, runs `pkaction` and validates the
+  desktop entry.
 
 ### Not verified on the development host
 
-- The polkit **graphical** agent path used by the GUI. CLI `pkexec`
-  authentication worked in the VM over an SSH TTY (polkit's text agent); a seat
-  session with the KDE/GNOME agent still needs a package install plus a login.
 - Hyprland/niri launchers (`fuzzel`, `wofi`, `rofi`) — no compositor session was
   available in the VM.
 - The host itself still has no KDE/GNOME packages and no state file, so all
-  package/session checks above were done in the VM.
+  package/session checks above were done in the VM. A1/A5 were therefore not
+  repeated against the packaged install on a physical machine.
 
 ## Remaining work
 
 ### Milestone 4 — GUI: done
 
-See "Landed in this session". Keep `core`/`helper` Qt-free and reuse
+See "Landed before this session". Keep `core`/`helper` Qt-free and reuse
 `core.events` in any future GUI work.
 
-### Milestone 5 — Packaging and host verification
+### Milestone 5 — Packaging and host verification: done
 
 Done:
 
@@ -238,17 +277,22 @@ Done:
 - A1, A5 and A2–A4 in the VM; KDE+GNOME install, `apps sync` round trip and the
   probe table (see "VM verification").
 - Removal restores an identical package baseline.
+- PKGBUILD plus `scripts/package.sh`; the package installs the CLI, GUI, helper,
+  polkit action, desktop entry and icon, and was installed and inspected in the
+  VM.
+- GUI apply through the real `polkit-kde-agent` in a Plasma Wayland seat
+  (GNOME recommended, 155 packages), including the full state/status result.
+- CI covers ruff/unit, offscreen GUI tests, Arch integration and a package
+  build/install.
 
-Remaining:
+Remaining, all release hygiene rather than code:
 
-- PKGBUILD: `/usr/bin/deswitch`, `/usr/bin/deswitch-gui`, root-owned helper,
-  polkit action for `pkexec deswitch-helper`, desktop entry, `python`
-  dependency, optional PySide6.
-- Exercise the GUI through a seat session with the real polkit agent (the CLI
-  text-agent path is verified).
+- Replace the `SKIP` checksums in `packaging/PKGBUILD` with real sums before
+  publishing the package anywhere.
+- Push and confirm the CI jobs; the package job is the end-to-end PKGBUILD test.
 - Re-check A1/A5 on a physical host only if the package layout differs from the
-  wheel install used here.
-- CI: ruff + unit on every push; integration job on Arch only.
+  wheel/package installs used here.
+- Probe the Hyprland/niri launchers in a real compositor session.
 
 ## Known traps / invariants
 
@@ -282,6 +326,15 @@ Remaining:
   it is testable without a display.
 - GUI cancel/close only terminates the child process. pkexec may leave the
   elevated helper running; never claim that cancel stops pacman.
+- The polkit action is selected by `exec.path`. Keep the helper at exactly
+  `/usr/bin/deswitch-helper`; moving it makes pkexec fall back to the generic
+  `org.freedesktop.policykit.exec` action and `pkaction --action-id
+  org.deswitch.helper` no longer describes what runs.
+- Exercise the GUI from the graphical session itself (autostart entry, desktop
+  launcher or the seat's terminal), not over SSH. `allow_active` evaluates the
+  caller's session; an SSH-started process is not the active seat session.
+- In the VM, `pip uninstall` a previously installed wheel before `pacman -U`.
+  Unowned site-packages files make pacman refuse the transaction.
 - The probe table is about launchers, not about the entries. KRunner/Kickoff
   collapse several matches that share a name prefix; search the distinguishing
   word before concluding "hidden". A session that started before `deswitch
@@ -300,8 +353,8 @@ Remaining:
 2. `.venv/bin/pytest -q && .venv/bin/pytest -q -m integration && .venv/bin/ruff check .`
 3. Read `docs/architecture.md`, `docs/app-visibility.md`, this file, and
    `tests/conftest.py`.
-4. Pick milestone 5 (packaging + real pkexec/GUI verification) unless a
-   regression surfaced.
+4. Pick the next task from "Remaining work" (release checksums, push/CI, the
+   Hyprland/niri launcher probe) unless a regression surfaced.
 5. After each sub-task: run the narrow test file, then the full suite and ruff.
 6. Do not run real `install`/`remove` on the host; use `scripts/vm/`.
 
@@ -314,7 +367,9 @@ Remaining:
 - ✅ `apps sync` exercised against a real KDE + GNOME install: second run writes
   nothing, `apps undo` removes every deswitch-written file.
 - ✅ Launcher probe table contains observations, not expectations.
-- Package builds and installs the CLI, GUI, helper, polkit action and desktop
+- ✅ Package builds and installs the CLI, GUI, helper, polkit action and desktop
   entry; real `pkexec` authentication is exercised from a seat session.
-- Source-level conflict and generic-tool ownership findings are decided.
-- Full unit suite + integration checks + ruff green.
+- ✅ CI covers ruff + unit on every push, an offscreen GUI job, Arch integration
+  checks and a package build/install.
+- ✅ Source-level conflict and generic-tool ownership findings are decided.
+- ✅ Full unit suite + integration checks + ruff green.

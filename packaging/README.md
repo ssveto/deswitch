@@ -49,5 +49,10 @@ a `not_root` event; only `pkexec` elevates it.
 ## Packaging tests
 
 The unit suite never installs the package. The VM harness
-([`scripts/vm/`](../scripts/vm/README.md)) is where the built wheel or package is
+([`scripts/vm/`](../scripts/vm/README.md)) is where the built package is
 installed and exercised with real `pacman`, `sddm` and a polkit agent.
+
+Verified 2026-11-15 in the VM: `pacman -U` installed every path above,
+`pkaction --action-id org.deswitch.helper --verbose` showed the exec.path
+annotation, and a GNOME install from the GUI authenticated through
+`polkit-kde-agent` and completed through the packaged helper.

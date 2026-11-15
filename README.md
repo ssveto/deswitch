@@ -13,7 +13,7 @@ $ deswitch-gui             # the same operations in a PySide6 window
 ```
 
 Status: `detect`, `plan`, `install`, `remove`, `status`, `probe`, `apps sync`,
-`apps undo` and the GUI are implemented. Packaging is a stub.
+`apps undo`, the GUI and packaging are implemented.
 
 ## Layout
 
@@ -23,6 +23,8 @@ src/deswitch/
   helper/    root side (pkexec). Never imports Qt.
   gui/       PySide6 shell around the CLI (optional `gui` extra)
   profiles/  bundled TOML profiles: kde, gnome, hyprland, niri
+packaging/   PKGBUILD, polkit action, desktop entry and icon
+scripts/     VM harness and the package build helper
 docs/        architecture and app-visibility notes
 tests/       pytest, no root, no network; Qt tests skip without PySide6
 ```
@@ -42,6 +44,20 @@ python3 -m venv .venv
 No third-party runtime dependency for the core; PySide6 is only needed for the
 GUI (`pip install '.[gui]'`, or the distro package `pyside6`). Qt tests are
 skipped when it is absent, so the default suite stays dependency-free.
+
+### Building the package
+
+[`packaging/README.md`](packaging/README.md) has the details; in short:
+
+```console
+sudo pacman -S --needed base-devel python-build python-installer python-hatchling python-wheel
+scripts/package.sh                       # builds from HEAD into dist/
+sudo pacman -U dist/deswitch-0.1.0-1-any.pkg.tar.zst
+```
+
+The package installs the CLI, the GUI, the root helper, a polkit action scoped
+to `/usr/bin/deswitch-helper`, a desktop entry and an icon. `pyside6` stays an
+optional dependency.
 
 ### Testing in a VM
 
