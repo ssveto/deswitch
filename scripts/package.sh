@@ -54,6 +54,7 @@ SOURCE_SUM=$(sha256sum "$TARBALL" | cut -d' ' -f1)
 STATIC_SUMS=$(sha256sum "$PKG_DIR/deswitch.desktop" "$PKG_DIR/deswitch.svg" \
     "$PKG_DIR/org.deswitch.policy" "$ROOT/LICENSE" | cut -d' ' -f1 | tr '\n' ' ')
 SUMS="'$SOURCE_SUM' $(printf "'%s' " $STATIC_SUMS)"
+SUMS=${SUMS% }
 
 if ((UPDATE)); then
     sed -i "s|^sha256sums=.*|sha256sums=($SUMS)|" "$PKGBUILD"
