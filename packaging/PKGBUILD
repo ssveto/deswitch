@@ -1,0 +1,44 @@
+# Maintainer: deswitch contributors
+# Keep pkgver in sync with src/deswitch/__init__.py; scripts/package.sh checks it.
+pkgname=deswitch
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Install, switch and remove desktop environments on Arch Linux'
+arch=('any')
+url='https://github.com/ssveto/deswitch'
+license=('GPL-3.0-or-later')
+depends=('python' 'pacman' 'polkit')
+optdepends=(
+  'pyside6: graphical interface (deswitch-gui)'
+  'desktop-file-utils: refresh desktop and MIME caches after apps sync'
+  'snapper: optional pre-install snapshots on btrfs'
+)
+makedepends=('python-build' 'python-installer' 'python-hatchling' 'python-wheel')
+source=(
+  "$pkgname-$pkgver.tar.gz"
+  'deswitch.desktop'
+  'deswitch.svg'
+  'org.deswitch.policy'
+  'LICENSE'
+)
+# scripts/package.sh builds from a local archive. Replace every SKIP with a real
+# checksum before publishing the package anywhere.
+sha256sums=('SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP')
+
+build() {
+  cd "$pkgname-$pkgver"
+  python -m build --wheel --no-isolation
+}
+
+package() {
+  cd "$pkgname-$pkgver"
+  python -m installer --destdir="$pkgdir" dist/*.whl
+
+  install -Dm644 "$srcdir/deswitch.desktop" \
+    "$pkgdir/usr/share/applications/deswitch.desktop"
+  install -Dm644 "$srcdir/deswitch.svg" \
+    "$pkgdir/usr/share/icons/hicolor/scalable/apps/deswitch.svg"
+  install -Dm644 "$srcdir/org.deswitch.policy" \
+    "$pkgdir/usr/share/polkit-1/actions/org.deswitch.policy"
+  install -Dm644 "$srcdir/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from collections.abc import Sequence
 
@@ -44,6 +45,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     emit = make_emitter()
+
+    # The packaged helper is executable by everyone but only useful as root.
+    # Refusing early keeps a direct invocation from reaching pacman or the
+    # state file with the wrong privileges.
+    if os.geteuid() != 0:
+        emit(
+            {
+                "event": "error",
+                "code": "not_root",
+                "detail": "deswitch-helper must run as root (pkexec deswitch-helper)",
+            }
+        )
+        return 2
 
     try:
         payload = _read_request(args.plan)

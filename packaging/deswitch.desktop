@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=deswitch
+GenericName=Desktop Environment Switcher
+Comment=Install, switch and remove desktop environments
+Exec=deswitch-gui
+Icon=deswitch
+Terminal=false
+Categories=System;
+Keywords=desktop;environment;plasma;gnome;hyprland;niri;
+StartupNotify=true
