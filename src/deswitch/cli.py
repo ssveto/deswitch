@@ -10,7 +10,6 @@ from __future__ import annotations
 import argparse
 import json
 import shlex
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -18,6 +17,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from deswitch import __version__
+from deswitch.commands import helper_argv
 from deswitch.core import apps as apps_mod
 from deswitch.core import events
 from deswitch.core import overrides as overrides_mod
@@ -89,12 +89,17 @@ def build_parser() -> argparse.ArgumentParser:
     remove_parser = sub.add_parser("remove", help="remove a profile deswitch installed")
     remove_parser.add_argument("profile", help="profile id, e.g. kde")
     remove_parser.add_argument("--dry-run", action="store_true", help="show what would run")
+    remove_parser.add_argument(
+        "--json", action="store_true", help="print a machine-readable removal preview"
+    )
     remove_parser.add_argument("--yes", action="store_true", help="do not ask for confirmation")
     remove_parser.set_defaults(handler=cmd_remove)
 
-    sub.add_parser("status", help="show installed profiles and drift").set_defaults(
-        handler=cmd_status
+    status_parser = sub.add_parser("status", help="show installed profiles and drift")
+    status_parser.add_argument(
+        "--json", action="store_true", help="print a machine-readable status report"
     )
+    status_parser.set_defaults(handler=cmd_status)
 
     apps_parser = sub.add_parser("apps", help="app visibility (OnlyShowIn overrides)")
     apps_sub = apps_parser.add_subparsers(dest="apps_command")
@@ -106,6 +111,7 @@ def build_parser() -> argparse.ArgumentParser:
     undo_parser.add_argument(
         "--force", action="store_true", help="also remove files edited since deswitch wrote them"
     )
+    undo_parser.add_argument("--json", action="store_true", help="print a machine-readable report")
     undo_parser.set_defaults(handler=cmd_apps_undo)
     apps_parser.set_defaults(handler=lambda _args: _apps_usage(apps_parser))
 
@@ -247,6 +253,23 @@ def cmd_remove(args: argparse.Namespace) -> int:
     pacman = _pacman()
     orphans = pacman.orphans() if pacman.is_available() else ()
 
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    "version": 1,
+                    "profile": args.profile,
+                    "tier": entry.tier,
+                    "status": entry.status,
+                    "packages": list(candidates),
+                    "shared": list(shared),
+                    "orphans": list(orphans),
+                },
+                indent=2,
+            )
+        )
+        return EXIT_OK
+
     print(f"profile       {args.profile} (tier {entry.tier}, status {entry.status})")
     print(f"would remove  {len(candidates)} packages")
     for name in candidates:
@@ -275,15 +298,18 @@ def cmd_remove(args: argparse.Namespace) -> int:
     )
 
 
-def cmd_status(_args: argparse.Namespace) -> int:
+def cmd_status(args: argparse.Namespace) -> int:
     state = _load_state()
     system = detect()
     profiles = load_all()
     installed = _installed_packages(state)
 
     if state is None:
-        print("deswitch: state is unreadable; nothing to report", file=sys.stderr)
         return EXIT_ERROR
+
+    if args.json:
+        print(json.dumps(_status_json(state, system, profiles, installed), indent=2))
+        return EXIT_OK
 
     print(f"{'profile':<10} {'status':<12} {'tier':<12} {'added':>5} {'drift':>5} session")
     if not state.profiles:
@@ -295,7 +321,9 @@ def cmd_status(_args: argparse.Namespace) -> int:
         if entry is None:
             print(f"{profile_id:<10} {'-':<12} {'-':<12} {'-':>5} {'-':>5} {session}")
             continue
-        drift = [name for name in entry.added if name not in installed]
+        drift = [] if entry.status == "removed" else [
+            name for name in entry.added if name not in installed
+        ]
         print(
             f"{profile_id:<10} {entry.status:<12} {entry.tier:<12} "
             f"{len(entry.added):>5} {len(drift):>5} {session}"
@@ -308,6 +336,41 @@ def cmd_status(_args: argparse.Namespace) -> int:
         if entry.status == "incomplete":
             print("           last transaction failed; see " + (entry.log or "the log"))
     return EXIT_OK
+
+
+def _status_json(
+    state: State, system: System, profiles: Mapping[str, Profile], installed: frozenset[str]
+) -> dict[str, object]:
+    rows: list[dict[str, object]] = []
+    for profile_id in sorted(profiles):
+        profile = profiles[profile_id]
+        entry = state.get(profile_id)
+        row: dict[str, object] = {
+            "id": profile_id,
+            "name": profile.name,
+            "desktop_token": profile.desktop_token,
+            "session": system.has_session(profile.desktop_token),
+            "installed": entry is not None and entry.status != "removed",
+        }
+        if entry is not None:
+            drift = (
+                []
+                if entry.status == "removed"
+                else [name for name in entry.added if name not in installed]
+            )
+            row.update(
+                {
+                    "status": entry.status,
+                    "tier": entry.tier,
+                    "added": len(entry.added),
+                    "drift": drift,
+                    "log": entry.log,
+                    "installed_at": entry.installed_at,
+                    "display_manager": entry.display_manager,
+                }
+            )
+        rows.append(row)
+    return {"version": 1, "profiles": rows}
 
 
 def cmd_apps_sync(args: argparse.Namespace) -> int:
@@ -358,7 +421,10 @@ def cmd_apps_undo(args: argparse.Namespace) -> int:
         return EXIT_ERROR
 
     report = overrides_mod.undo(manifest=manifest, force=args.force)
-    _print_change_report("apps undo", report)
+    if args.json:
+        print(json.dumps(report.to_json(), indent=2))
+    else:
+        _print_change_report("apps undo", report)
     if report.refresh_missing:
         print(
             "deswitch: update-desktop-database not found; launchers may need a re-login",
@@ -370,15 +436,8 @@ def cmd_apps_undo(args: argparse.Namespace) -> int:
 # -- elevation -------------------------------------------------------------
 
 
-def _helper_argv(verb: str) -> list[str]:
-    packaged = shutil.which("deswitch-helper")
-    if packaged:
-        return ["pkexec", packaged, verb]
-    return ["pkexec", sys.executable, "-m", "deswitch.helper", verb]
-
-
 def _elevate(verb: str, payload: Mapping[str, object], extra: Sequence[str] = ()) -> int:
-    return _stream([*_helper_argv(verb), *extra], payload)
+    return _stream([*helper_argv(verb), *extra], payload)
 
 
 def _stream(argv: Sequence[str], payload: Mapping[str, object]) -> int:
@@ -488,7 +547,7 @@ def _print_dry_run(plan: Plan, *, no_snapshot: bool) -> None:
         print("  " + shlex.join(pacman.install_argv(plan.packages)))
     if plan.display_manager.enable:
         print(f"  systemctl enable {plan.display_manager.enable}.service")
-    print("  " + shlex.join(_helper_argv("apply")) + "  (plan on stdin)")
+    print("  " + shlex.join(helper_argv("apply")) + "  (plan on stdin)")
 
 
 def _session_status(profile: Profile, system: System) -> str:

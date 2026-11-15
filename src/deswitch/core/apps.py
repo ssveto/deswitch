@@ -112,12 +112,14 @@ def ownership_map(
 ) -> dict[str, tuple[str, ...]]:
     """Decide which profiles own each indexed desktop entry.
 
-    Priority: curated ``apps.owns`` first, package ownership second, Categories
-    only as corroboration for an already-owned ID. ``installed`` maps profile id
-    to the packages deswitch recorded for it (``added`` plus
-    ``previously_present``). ``None`` means the root state is unreadable; the
-    result then degrades to curated rules across every bundled profile, which is
-    the only information left.
+    Priority: curated ``apps.owns`` first, then package ownership. Categories
+    veto a package-owned entry that declares categories matching none of its
+    owner's declared categories (a dependency pulled in a generic tool), and can
+    otherwise widen an established ownership. They never create ownership on
+    their own. ``installed`` maps profile id to the packages deswitch recorded
+    for it (``added`` plus ``previously_present``). ``None`` means the root state
+    is unreadable; the result then degrades to curated rules across every bundled
+    profile, which is the only information left.
     """
     degraded = installed is None
     tokens: dict[str, set[str]] = {}
@@ -140,12 +142,37 @@ def ownership_map(
             package = package_owners.get(path) or package_owners.get(_absolute(path))
             if package is None:
                 continue
-            for profile_id in memberships.get(package, ()):
-                profile = profiles.get(profile_id)
-                if profile is not None:
-                    tokens.setdefault(desktop_id_value, set()).add(profile.desktop_token)
-            if tokens.get(desktop_id_value):
-                package_owned.add(desktop_id_value)
+            owners = {
+                profile_id
+                for profile_id in memberships.get(package, ())
+                if profile_id in profiles
+            }
+            if not owners:
+                continue
+
+            # A package pulls its dependencies too, so ownership alone can tag a
+            # generic tool (hwloc's lstopo, Qt utilities) with the desktop that
+            # happened to install it. When the entry declares Categories and an
+            # owner declares matching ones, require corroboration. An entry or a
+            # profile without Categories has no evidence either way and is kept.
+            try:
+                categories = set(read_entry(index[desktop_id_value]).categories)
+            except (OSError, UnicodeDecodeError):
+                categories = set()
+            kept = {
+                profile_id
+                for profile_id in owners
+                if not categories
+                or not profiles[profile_id].apps.categories
+                or set(profiles[profile_id].apps.categories) & categories
+            }
+            if not kept:
+                continue
+            for profile_id in kept:
+                tokens.setdefault(desktop_id_value, set()).add(
+                    profiles[profile_id].desktop_token
+                )
+            package_owned.add(desktop_id_value)
 
         # Categories never make an entry owned on their own: plenty of entries
         # carry KDE/GNOME tags without belonging to either session, and some
@@ -208,9 +235,9 @@ def decide_visibility(entry: Entry, tokens: Sequence[str]) -> Visibility:
         excluded = [token for token in owners if token not in only]
         if excluded:
             return Visibility(
-                CONFLICT,
+                SKIP,
                 owners,
-                "source OnlyShowIn excludes " + ", ".join(excluded),
+                "packager OnlyShowIn excludes " + ", ".join(excluded) + "; left untouched",
             )
         return Visibility(SKIP, owners, "source already restricts to " + join_tokens(only))
 
@@ -218,9 +245,9 @@ def decide_visibility(entry: Entry, tokens: Sequence[str]) -> Visibility:
         excluded = [token for token in owners if token in not_]
         if excluded:
             return Visibility(
-                CONFLICT,
+                SKIP,
                 owners,
-                "source NotShowIn excludes " + ", ".join(excluded),
+                "packager NotShowIn excludes " + ", ".join(excluded) + "; left untouched",
             )
         return Visibility(SKIP, owners, "source already excludes " + join_tokens(not_))
 

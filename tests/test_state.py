@@ -27,6 +27,22 @@ def test_round_trip(tmp_path: Path):
     assert restored.history == state.history
 
 
+def test_display_manager_round_trips(tmp_path: Path):
+    state = State(path=tmp_path / "state.json")
+    state.put("kde", ProfileState(tier="core", status="complete", display_manager="sddm"))
+    state.write()
+
+    restored = State.read(state.path).get("kde")
+    assert restored.display_manager == "sddm"
+
+
+def test_a_display_manager_unit_is_validated():
+    with pytest.raises(StateError, match="display manager"):
+        ProfileState(tier="core", status="complete", display_manager="../../sddm")
+    with pytest.raises(StateError, match="display manager"):
+        ProfileState(tier="core", status="complete", display_manager="sddm.service extra")
+
+
 def test_missing_state_file_is_empty_not_an_error(tmp_path: Path):
     state = State.read(tmp_path / "nope.json")
     assert state.profiles == {}

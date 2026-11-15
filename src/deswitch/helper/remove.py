@@ -7,6 +7,7 @@ against the other profiles before pacman sees it.
 
 from __future__ import annotations
 
+import os
 import re
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
@@ -66,6 +67,7 @@ class Remover:
         state_path: Path = STATE_PATH,
         log_dir: Path = LOG_DIR,
         lock_path: Path = LOCK_PATH,
+        dm_unit_path: Path = Path("/etc/systemd/system/display-manager.service"),
         clock: Callable[[], str] | None = None,
     ) -> None:
         self.profile = profile
@@ -74,6 +76,7 @@ class Remover:
         self.package_manager = package_manager or Pacman()
         self.state_path = state_path
         self.lock_path = lock_path
+        self.dm_unit_path = dm_unit_path
         self.clock = clock or (lambda: datetime.now(UTC).isoformat(timespec="seconds"))
         self.journal = Journal(log_dir, f"remove-{profile}", emit or null_emitter, self.clock)
         self._last_error = ""
@@ -121,6 +124,7 @@ class Remover:
             if shared:
                 return self._fail("refused", "also owned by another profile: " + ", ".join(shared))
 
+            self._disable_display_manager(entry)
             argv = self.package_manager.remove_argv(self.packages)
             self.journal.record(
                 {
@@ -131,7 +135,9 @@ class Remover:
                 }
             )
             code = self.executor.run(argv, self._on_line)
+            self._cleanup_display_manager_link(entry)
             if code != EXIT_OK:
+                self._restore_display_manager(entry)
                 return self._fail("pacman_failed", self._last_error or f"pacman exited {code}")
             self.journal.record({"event": "phase", "name": "remove", "state": "ok"})
         else:
@@ -139,6 +145,98 @@ class Remover:
 
         self._finish(state, entry)
         return EXIT_OK
+
+    def _disable_display_manager(self, entry: ProfileState) -> None:
+        """Stop systemd from pointing at a DM this transaction removes.
+
+        Only a unit deswitch recorded as enabled, and that is actually being
+        removed, is touched. A shared display manager stays enabled.
+        """
+        unit = entry.display_manager
+        if not unit or unit not in self.packages:
+            return
+        unit_name = f"{unit}.service"
+        self.journal.record(
+            {"event": "phase", "name": "display_manager", "state": "start", "unit": unit_name}
+        )
+        code = self.executor.run(["systemctl", "disable", unit_name], self.journal.trace)
+        if code == EXIT_OK:
+            self.journal.record(
+                {"event": "phase", "name": "display_manager", "state": "ok", "unit": unit_name}
+            )
+            return
+        self.journal.record(
+            {
+                "event": "log",
+                "line": (
+                    f"warning: systemctl disable {unit_name} exited {code}; "
+                    "a broken display-manager.service link will be removed instead"
+                ),
+            }
+        )
+
+    def _restore_display_manager(self, entry: ProfileState) -> None:
+        """Undo the disable when pacman refused the transaction."""
+        unit = entry.display_manager
+        if not unit or unit not in self.packages:
+            return
+        unit_name = f"{unit}.service"
+        code = self.executor.run(["systemctl", "enable", unit_name], self.journal.trace)
+        if code == EXIT_OK:
+            self.journal.record(
+                {
+                    "event": "phase",
+                    "name": "display_manager",
+                    "state": "restored",
+                    "unit": unit_name,
+                }
+            )
+            return
+        self.journal.record(
+            {
+                "event": "log",
+                "line": (
+                    f"warning: could not re-enable {unit_name} after the failed "
+                    f"transaction (systemctl exited {code})"
+                ),
+            }
+        )
+
+    def _cleanup_display_manager_link(self, entry: ProfileState) -> None:
+        """Remove a broken link only when it is ours and the unit is gone."""
+        unit = entry.display_manager
+        if not unit or unit not in self.packages:
+            return
+        link = self.dm_unit_path
+        if not link.is_symlink():
+            return
+        try:
+            link.resolve(strict=True)
+        except OSError:
+            pass
+        else:
+            return
+        try:
+            target = os.readlink(link)
+        except OSError:
+            return
+        if Path(target).name != f"{unit}.service":
+            return
+        try:
+            link.unlink()
+        except OSError as exc:
+            self.journal.record(
+                {"event": "log", "line": f"warning: cannot remove {link}: {exc}"}
+            )
+            return
+        self.journal.record(
+            {
+                "event": "phase",
+                "name": "display_manager",
+                "state": "unlinked",
+                "unit": f"{unit}.service",
+            }
+        )
 
     def _on_line(self, line: str) -> None:
         self.journal.trace(line)
@@ -167,6 +265,7 @@ class Remover:
                 installed_at=entry.installed_at,
                 snapshot=entry.snapshot,
                 log=str(self.journal.path) if self.journal.path else entry.log,
+                display_manager=entry.display_manager,
             ),
         )
         state.history.append(

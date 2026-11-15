@@ -8,6 +8,7 @@ subprocess or network call fails loudly unless the test injects a fake.
 
 from __future__ import annotations
 
+import os
 import socket
 import subprocess
 
@@ -37,6 +38,18 @@ def no_real_subprocess(monkeypatch, request):
 
     monkeypatch.setattr(subprocess, "run", forbidden)
     monkeypatch.setattr(subprocess, "Popen", forbidden)
+
+
+@pytest.fixture(scope="session")
+def qt_app():
+    pytest.importorskip("PySide6")
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    app = QApplication.instance()
+    if app is None:
+        app = QApplication([])
+    return app
 
 
 @pytest.fixture(autouse=True)

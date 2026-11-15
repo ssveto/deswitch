@@ -401,3 +401,87 @@ def test_status_reports_drift(system, monkeypatch, capsys):
     out = capsys.readouterr().out
     assert "hyprland" in out
     assert "missing since install: fuzzel" in out
+
+
+def test_remove_json_is_a_preview_that_never_elevates(
+    system, monkeypatch, no_elevation, capsys
+):
+    state = State()
+    state.put("kde", ProfileState(tier="core", status="complete", added=("dolphin", "kate")))
+    state.put("gnome", ProfileState(tier="core", status="complete", added=("kate",)))
+    monkeypatch.setattr(cli, "_load_state", lambda: state)
+    monkeypatch.setattr(cli, "_pacman", lambda: FakePacman(orphans=("libkscreen",)))
+
+    assert cli.main(["remove", "kde", "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["profile"] == "kde"
+    assert payload["tier"] == "core"
+    assert payload["status"] == "complete"
+    assert payload["packages"] == ["dolphin"]
+    assert payload["shared"] == ["kate"]
+    assert payload["orphans"] == ["libkscreen"]
+    assert no_elevation == []
+
+
+def test_status_json_reports_every_bundled_profile(system, monkeypatch, capsys):
+    state = State()
+    state.put(
+        "hyprland",
+        ProfileState(tier="core", status="complete", added=("hyprland", "fuzzel")),
+    )
+    monkeypatch.setattr(cli, "_load_state", lambda: state)
+    monkeypatch.setattr(cli, "_installed_packages", lambda _state: frozenset({"hyprland"}))
+
+    assert cli.main(["status", "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    rows = {row["id"]: row for row in payload["profiles"]}
+    assert set(rows) == {"gnome", "hyprland", "kde", "niri"}
+    assert rows["hyprland"]["installed"] is True
+    assert rows["hyprland"]["status"] == "complete"
+    assert rows["hyprland"]["tier"] == "core"
+    assert rows["hyprland"]["drift"] == ["fuzzel"]
+    assert rows["hyprland"]["session"] is True
+    assert rows["kde"]["installed"] is False
+    assert "status" not in rows["kde"]
+
+
+def test_apps_undo_json_shape(app_tree, capsys):
+    assert cli.main(["apps", "sync"]) == 0
+    capsys.readouterr()
+
+    assert cli.main(["apps", "undo", "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["counts"]["remove"] == 2
+    assert payload["counts"]["conflict"] == 0
+    assert {change["action"] for change in payload["changes"]} == {"remove"}
+
+
+def test_status_does_not_report_drift_for_a_removed_profile(system, monkeypatch, capsys):
+    state = State()
+    state.put(
+        "kde",
+        ProfileState(tier="core", status="removed", added=("dolphin", "kate")),
+    )
+    monkeypatch.setattr(cli, "_load_state", lambda: state)
+    monkeypatch.setattr(cli, "_installed_packages", lambda _state: frozenset())
+
+    assert cli.main(["status"]) == 0
+    out = capsys.readouterr().out
+    assert "kde        removed      core" in out
+    assert "missing since install" not in out
+
+
+def test_status_json_has_no_drift_for_a_removed_profile(system, monkeypatch, capsys):
+    state = State()
+    state.put(
+        "kde",
+        ProfileState(tier="core", status="removed", added=("dolphin", "kate")),
+    )
+    monkeypatch.setattr(cli, "_load_state", lambda: state)
+    monkeypatch.setattr(cli, "_installed_packages", lambda _state: frozenset())
+
+    assert cli.main(["status", "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    kde = next(row for row in payload["profiles"] if row["id"] == "kde")
+    assert kde["status"] == "removed"
+    assert kde["drift"] == []

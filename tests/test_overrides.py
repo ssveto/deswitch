@@ -14,6 +14,7 @@ from deswitch.core.overrides import (
     MIME,
     OVERRIDE,
     REMOVE,
+    SKIP,
     WRITE,
     Change,
     Manifest,
@@ -168,6 +169,25 @@ def test_source_gaining_not_show_in_drops_our_override(tmp_path: Path):
     assert "NotShowIn" in changes[0].reason
     assert not target(tmp_path).exists()
     assert new_records == {}
+
+
+def test_source_directive_contradicting_ownership_is_a_skip(tmp_path: Path):
+    index = source_index(
+        tmp_path, text=SOURCE.format(name="Dolphin") + "NotShowIn=KDE;\n"
+    )
+    manifest = Manifest(path=tmp_path / "manifest.json")
+
+    changes, records = run_sync(
+        index,
+        {"org.kde.dolphin.desktop": ("KDE",)},
+        manifest=manifest,
+        applications_dir=tmp_path / "apps",
+    )
+
+    assert [change.action for change in changes] == [SKIP]
+    assert "packager NotShowIn excludes KDE" in changes[0].reason
+    assert records == {}
+    assert not target(tmp_path).exists()
 
 
 def test_source_already_controlling_visibility_is_reported_as_a_skip(tmp_path: Path):

@@ -191,6 +191,21 @@ def test_display_manager_is_enabled_only_when_absent(tmp_path: Path):
     assert executor.calls[-1] == ["systemctl", "enable", "sddm.service"]
 
 
+def test_an_enabled_display_manager_is_recorded_for_removal(tmp_path: Path):
+    the_plan = plan(display_manager=DisplayManagerPlan(enable="sddm"))
+    code, _, state = run(tmp_path, the_plan, executor=RecordingExecutor())
+
+    assert code == EXIT_OK
+    assert state.get("hyprland").display_manager == "sddm"
+
+
+def test_a_kept_display_manager_is_not_recorded(tmp_path: Path):
+    the_plan = plan(display_manager=DisplayManagerPlan(existing="greetd"))
+    _, _, state = run(tmp_path, the_plan, executor=RecordingExecutor())
+
+    assert state.get("hyprland").display_manager is None
+
+
 def test_noop_plan_still_enables_the_display_manager(tmp_path: Path):
     executor = RecordingExecutor()
     the_plan = plan(packages=(), display_manager=DisplayManagerPlan(enable="sddm"))

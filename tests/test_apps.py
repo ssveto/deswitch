@@ -242,6 +242,53 @@ def test_categories_never_make_an_entry_owned(tmp_path: Path):
     assert apps.ownership_map(index, profiles, {"kde": frozenset()}, {}) == {}
 
 
+def test_categories_veto_a_generic_tool_pulled_by_a_desktop(tmp_path: Path):
+    data = tmp_path / "share"
+    path = write_entry(data, "lstopo.desktop", categories="Categories=System;Monitor;")
+    index = apps.build_index((data,))
+    profiles = {"kde": profile("kde", "KDE", categories=("KDE",))}
+
+    # hwloc is in KDE's package list, but the entry is not a KDE application.
+    owners = apps.ownership_map(index, profiles, {"kde": frozenset({"hwloc"})}, {path: "hwloc"})
+    assert owners == {}
+
+
+def test_categories_do_not_rescue_a_vetoed_owner(tmp_path: Path):
+    data = tmp_path / "share"
+    path = write_entry(data, "generic.desktop", categories="Categories=GNOME;")
+    index = apps.build_index((data,))
+    profiles = {
+        "kde": profile("kde", "KDE", categories=("KDE",)),
+        "gnome": profile("gnome", "GNOME", categories=("GNOME",)),
+    }
+    installed = {"kde": frozenset({"pkg"}), "gnome": frozenset()}
+
+    owners = apps.ownership_map(index, profiles, installed, {path: "pkg"})
+    assert owners == {}
+
+
+def test_an_entry_without_categories_is_not_vetoed(tmp_path: Path):
+    data = tmp_path / "share"
+    path = write_entry(data, "plain.desktop")
+    index = apps.build_index((data,))
+    profiles = {"kde": profile("kde", "KDE", categories=("KDE",))}
+
+    owners = apps.ownership_map(index, profiles, {"kde": frozenset({"pkg"})}, {path: "pkg"})
+    assert owners == {"plain.desktop": ("KDE",)}
+
+
+def test_a_profile_without_categories_does_not_veto(tmp_path: Path):
+    data = tmp_path / "share"
+    path = write_entry(data, "compositor.desktop", categories="Categories=Utility;")
+    index = apps.build_index((data,))
+    profiles = {"hyprland": profile("hyprland", "Hyprland", categories=())}
+
+    owners = apps.ownership_map(
+        index, profiles, {"hyprland": frozenset({"pkg"})}, {path: "pkg"}
+    )
+    assert owners == {"compositor.desktop": ("Hyprland",)}
+
+
 def test_ownership_lookup_tolerates_absolute_path_mismatch(tmp_path: Path):
     data = tmp_path / "share"
     path = write_entry(data, "foo.desktop")
@@ -291,10 +338,10 @@ def test_visibility_skips_an_only_show_in_that_already_covers_the_owner():
     assert "already restricts" in decision.reason
 
 
-def test_visibility_conflicts_when_only_show_in_excludes_the_owner():
+def test_visibility_skips_when_only_show_in_excludes_the_owner():
     decision = apps.decide_visibility(entry("[Desktop Entry]\nOnlyShowIn=GNOME;\n"), ["KDE"])
-    assert decision.action == apps.CONFLICT
-    assert "excludes KDE" in decision.reason
+    assert decision.action == apps.SKIP
+    assert "packager OnlyShowIn excludes KDE" in decision.reason
 
 
 def test_visibility_skips_a_not_show_in_that_does_not_hit_the_owner():
@@ -303,10 +350,10 @@ def test_visibility_skips_a_not_show_in_that_does_not_hit_the_owner():
     assert "already excludes" in decision.reason
 
 
-def test_visibility_conflicts_when_not_show_in_excludes_the_owner():
+def test_visibility_skips_when_not_show_in_excludes_the_owner():
     decision = apps.decide_visibility(entry("[Desktop Entry]\nNotShowIn=KDE;\n"), ["KDE"])
-    assert decision.action == apps.CONFLICT
-    assert "excludes KDE" in decision.reason
+    assert decision.action == apps.SKIP
+    assert "packager NotShowIn excludes KDE" in decision.reason
 
 
 def test_visibility_skips_when_both_directives_are_present():
@@ -329,13 +376,13 @@ def test_visibility_is_case_sensitive_and_sorts_multiple_owners():
     decision = apps.decide_visibility(entry("[Desktop Entry]\nName=X\n"), ["kde", "KDE"])
     assert decision.tokens == ("KDE", "kde")
 
-    conflict = apps.decide_visibility(entry("[Desktop Entry]\nOnlyShowIn=KDE;\n"), ["kde"])
-    assert conflict.action == apps.CONFLICT
+    skipped = apps.decide_visibility(entry("[Desktop Entry]\nOnlyShowIn=KDE;\n"), ["kde"])
+    assert skipped.action == apps.SKIP
 
 
 def test_visibility_empty_only_show_in_excludes_every_owner():
     decision = apps.decide_visibility(entry("[Desktop Entry]\nOnlyShowIn=\n"), ["KDE"])
-    assert decision.action == apps.CONFLICT
+    assert decision.action == apps.SKIP
 
 
 def test_visibility_only_reads_the_desktop_entry_group():

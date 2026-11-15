@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from deswitch.core.profiles import TIERS
-from deswitch.core.validation import PROFILE_RE, is_package
+from deswitch.core.validation import PROFILE_RE, UNIT_NAME_RE, is_package
 
 STATE_DIR = Path("/var/lib/deswitch")
 STATE_PATH = STATE_DIR / "state.json"
@@ -36,6 +36,7 @@ class ProfileState:
     installed_at: str | None = None
     snapshot: str | None = None
     log: str | None = None
+    display_manager: str | None = None
 
     def __post_init__(self) -> None:
         if self.status not in STATUSES:
@@ -45,6 +46,8 @@ class ProfileState:
         for name in (*self.added, *self.previously_present):
             if not is_package(name):
                 raise StateError(f"invalid package name {name!r}")
+        if self.display_manager is not None and not UNIT_NAME_RE.match(self.display_manager):
+            raise StateError(f"invalid display manager unit {self.display_manager!r}")
 
     def to_json(self) -> dict[str, object]:
         return {
@@ -55,6 +58,7 @@ class ProfileState:
             "installed_at": self.installed_at,
             "snapshot": self.snapshot,
             "log": self.log,
+            "display_manager": self.display_manager,
         }
 
     @classmethod
@@ -78,6 +82,7 @@ class ProfileState:
             installed_at=_optional_str(raw.get("installed_at")),
             snapshot=_optional_str(raw.get("snapshot")),
             log=_optional_str(raw.get("log")),
+            display_manager=_optional_str(raw.get("display_manager")),
         )
 
 

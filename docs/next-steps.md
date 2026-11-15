@@ -1,32 +1,40 @@
 # Next steps
 
 Handoff for a fresh session. Baseline: 2026-11-15, after milestone 1
-(`apps sync`/`apps undo`/MIME), milestone 2 (`detect` hardening) and milestone 3
-(profile/state validation).
+(`apps sync`/`apps undo`/MIME), milestone 2 (`detect` hardening), milestone 3
+(profile/state validation) and milestone 4 (GUI).
 
 ## Baseline
 
 ```console
 $ cd /ssd/GitHub/deswitch
-$ .venv/bin/pytest -q                    # 348 unit tests, no pacman/network
+$ .venv/bin/pytest -q                    # 405 unit tests, no pacman/network
 $ .venv/bin/pytest -q -m integration     # 3 read-only checks against real pacman
 $ .venv/bin/ruff check .                 # clean
 $ .venv/bin/deswitch plan kde --tier core
 $ .venv/bin/deswitch apps sync --dry-run # 0 changes on a host with no state.json
+$ QT_QPA_PLATFORM=offscreen .venv/bin/python -m deswitch.gui   # starts, resolves plans
 ```
 
-Two commits exist: `daf6a84` (skeleton) and `3a64303` (pre-milestone baseline).
-The milestone 1–3 work is uncommitted at the time of writing — commit it before
-branching.
+Four commits exist: `daf6a84` (skeleton), `3a64303` (pre-milestone baseline),
+`5947e13` (apps sync, detect hardening, validation) and `6155068` (event parser,
+layering tests). Commit the milestone 4 work before branching.
 
 Current state:
 
 - Implemented: `detect`, `plan`, `probe`, `install`, `remove`, `status`,
   `apps sync`, `apps undo`, the privileged helper (`apply`/`remove`),
-  state/journal/lock, plan-time group expansion, display-manager policy.
-- Stubbed: the GUI, packaging.
+  state/journal/lock, plan-time group expansion, display-manager policy, and the
+  GUI.
+- Stubbed: packaging.
 - Tests: `tests/conftest.py` isolates `HOME`/XDG, blocks real subprocesses and
   network by default, and gates host checks behind `integration`/`network`.
+  GUI tests are skipped unless PySide6 is importable; they may start only a
+  throwaway `python -c` child through `QProcess`.
+- VM harness: `scripts/vm/` boots the official Arch cloud image under QEMU/KVM,
+  seeds it with cloud-init, SSHes in and exposes the QEMU monitor for keystrokes
+  and screenshots. `scripts/vm/provision.sh` installs the built wheel. See
+  `scripts/vm/README.md`.
 
 ## Locked decisions
 
@@ -69,7 +77,7 @@ Current state:
   `--dry-run`.
 - `undo()` removes only manifest-owned files with matching hashes, guards against
   path traversal and never touches the global `~/.config/mimeapps.list`.
-- CLI: `apps sync [--dry-run] [--json]`, `apps undo [--force]`; conflicts exit 1,
+- CLI: `apps sync [--dry-run] [--json]`, `apps undo [--force] [--json]`; conflicts exit 1,
   `apps` with no subcommand is a usage error, no pkexec.
 
 ### Detect hardening (`core/detect.py`)
@@ -96,61 +104,150 @@ Current state:
   and profile in the error; `ProfileState` also validates on direct
   construction.
 
-### GUI foundation (started)
+### GUI (milestone 4)
 
 - `core/events.py`: pure JSON-lines parser (`parse_line`, `parse_stream`) and a
   `Progress` state machine covering `plan`/`phase`/`pkg`/`log`/`replacing`/
   `error`/`done`. Malformed lines become `raw`, unknown objects become
-  `unknown`, both retain the original text. `cli._render` now uses it.
+  `unknown`, both retain the original text. `cli._render` uses it.
 - `tests/test_layering.py`: AST checks that `core` and `helper` never import
   Qt, `core` never imports `helper`/`gui`, and `core` has no third-party
   runtime imports.
-- GUI widgets and `QProcess` wiring are still a stub.
+- `deswitch/commands.py`: one place that locates `deswitch` and
+  `deswitch-helper` (packaged script on `PATH`, else the current interpreter's
+  module form). Shared by the CLI and GUI.
+- CLI JSON additions for the GUI, all additive:
+  `status --json` (every bundled profile: installed/status/tier/drift/session),
+  `remove --json` (removal preview plus shared packages and orphans) and
+  `apps undo --json`.
+- `gui/present.py`: Qt-free rendering of plan/status/removal/apps artifacts and
+  `describe_progress`. All input is treated as untrusted JSON.
+- `gui/process.py`: `CliProcess` (one JSON document at exit) and
+  `HelperProcess` (incremental JSON lines into `core.events.Progress`) on
+  `QProcess`. Both force `LC_ALL=C`, capture stderr, surface start failures and
+  terminate-then-kill on cancel.
+- `gui/window.py`: tabs for Install (profile/tier, resolved plan, snapshot
+  toggle, DM decision, warnings, apply), Remove (candidates/shared/orphans,
+  confirmation, helper) and App visibility (sync/undo, dry run, report).
+  `closeEvent` asks before closing during a transaction.
+- `gui/__main__.py` and the `deswitch-gui` console script. PySide6 stays an
+  optional extra; the module exits with a package hint when it is missing.
+- Tests: `test_gui_present.py` (pure), `test_gui_process.py` (real `python -c`
+  children through `QProcess`) and `test_gui_window.py` (signal-emitting fakes,
+  including cancel and close behavior). Qt tests skip when PySide6 is absent.
+- Verified locally offscreen: the window starts, `status --json` runs, and
+  resolving the default profile produced 107 packages / 191 MB. No install or
+  remove was run.
+
+**Cancel caveat:** the GUI terminates its child and kills it after five seconds,
+but pkexec may not forward the signal to the elevated helper. A pacman
+transaction can therefore finish under root after the window stops listening;
+state and the journal still record the outcome. This is documented in
+`docs/architecture.md` and in the close/cancel dialogs.
+
+### VM verification (2026-11-15)
+
+Harness: `scripts/vm/` — headless QEMU, official Arch cloud image, cloud-init
+seed, SSH on `127.0.0.1:2222`, QEMU monitor for keystrokes and screenshots.
+Guest: 2 vCPU / 3 GB RAM / 25 GB overlay, KDE core (469 packages, 521 MiB) then
+GNOME core (127 new packages, 481 MiB).
+
+- **A1:** after KDE was complete, `deswitch install kde --tier core --yes`
+  printed "already installed; nothing to do", exited 0 and never invoked
+  pkexec.
+- **A5:** SIGKILLed the helper and pacman during the GNOME install.
+  `state.json` kept `gnome: in_progress` and the journal existed. Removing the
+  stale `/var/lib/pacman/db.lck` (after confirming pacman was gone) and
+  re-running the same plan completed it: `status` showed `complete`, 0 drift.
+  Re-running while the lock existed correctly produced `incomplete` instead.
+- **A2/A3:** sddm was active, `plasma.desktop` and `gnome.desktop` were present,
+  and autologin produced a Wayland seat session for each (`Desktop=KDE` with
+  `kwin_wayland`/`plasmashell`; `Desktop=GNOME` with `gnome-shell`).
+- **A4:** `remove gnome` removed 127 packages, `remove kde` removed 469. The
+  final package set is identical to a reproduced baseline: 192 packages, empty
+  `diff`.
+- **apps sync:** first run wrote 8 overrides + 2 MIME files; second run wrote and
+  removed nothing (150 skips); `apps undo` removed all 10 and emptied the
+  manifest. Overrides differ from the source only by the added `OnlyShowIn`
+  line; the global `~/.config/mimeapps.list` was never created.
+- **probe table:** Plasma Kickoff, Plasma KRunner, GNOME app grid and GNOME
+  Super search all honour `OnlyShowIn`. The Plasma dashboard is not enabled;
+  wofi/rofi still need a compositor session.
+
+Findings from the real host and their disposition:
+
+1. **Permanent source conflicts — fixed.** Three entries had a packager
+   `NotShowIn` that contradicted the state-derived owner
+   (`kdesystemsettings.desktop`, `org.freedesktop.IBus.Setup.desktop`,
+   `org.gnome.ColorProfileViewer.desktop`). A source-only contradiction is now a
+   `SKIP` ("packager intent wins"); `CONFLICT` is kept for unmanaged or edited
+   targets, which are actionable. Re-verified in the VM: KDE-only `apps sync`
+   exits 0 with 0 conflicts and `kdesystemsettings.desktop` as a skip.
+2. **Ownership was coarse — fixed.** Package ownership attributed generic
+   dependencies to the profile that pulled them (`lstopo`, Qt tools). Categories
+   now veto a package-owned entry when the entry declares categories and the
+   owner declares none of them; an entry or profile without categories is still
+   kept. Re-verified: no `lstopo`/Qt overrides, while curated `dolphin.desktop`
+   is still written.
+3. **A removed DM left a broken link — fixed.** `ProfileState` now records the
+   enabled unit (`display_manager`, validated against the unit-name regex).
+   Removal disables it before pacman when that unit's package is actually being
+   removed, removes a broken `display-manager.service` only when it points at
+   the recorded unit, and re-enables it if pacman refuses the transaction.
+   Re-verified: `remove kde` disabled sddm and removed the link.
+4. **Removed profiles reported drift — fixed.** `status` and `status --json`
+   return no drift for `removed` entries; installed/`in_progress` entries still
+   report real drift.
+5. **Undo is manifest-exact, not tree-literal — accepted.** `apps undo` leaves
+   the `update-desktop-database` caches (`intent.cache`, `mimeinfo.cache`) and
+   the applications directory behind. The manifest rule is intentional; the
+   acceptance wording now says "removes every deswitch-written file", not
+   "restores the tree".
+
+`pkexec` over an SSH TTY worked once `polkit` was installed: its internal text
+agent authenticated the test user, and the full `deswitch install hyprland
+--tier core --yes` → pkexec → helper path completed. The matching
+`deswitch remove hyprland --yes` restored the pre-install package set exactly
+(369 → 194 after removing the 175 recorded packages). A polkit **graphical**
+agent (the GUI path) was not exercised because the desktops had already been
+removed; that remains.
 
 ### Not verified on the development host
 
-- `apps sync` against real KDE/GNOME packages. This host has no
-  `/var/lib/deswitch/state.json` and no Plasma/GNOME packages, so the dry-run is
-  an empty no-op. A read-only ownership probe indexed 62 entries and found no
-  KDE/GNOME owner, as expected.
-- Launcher rows in `docs/app-visibility.md` are marked **not measured**, not
-  "expected". They need a real Plasma/GNOME login plus `deswitch probe`.
+- The polkit **graphical** agent path used by the GUI. CLI `pkexec`
+  authentication worked in the VM over an SSH TTY (polkit's text agent); a seat
+  session with the KDE/GNOME agent still needs a package install plus a login.
+- Hyprland/niri launchers (`fuzzel`, `wofi`, `rofi`) — no compositor session was
+  available in the VM.
+- The host itself still has no KDE/GNOME packages and no state file, so all
+  package/session checks above were done in the VM.
 
 ## Remaining work
 
-### Milestone 4 — GUI
+### Milestone 4 — GUI: done
 
-Files: `src/deswitch/gui/__main__.py`, new GUI modules, tests.
-
-- Keep `core` and `helper` Qt-free; `tests/test_layering.py` enforces it.
-- ✅ Pure event parser and progress state machine live in `core/events.py` and
-  are covered by `tests/test_events.py`. Reuse them; do not duplicate the
-  interpretation in Qt code.
-- Plan view: profile/tier, package count/size, snapshot, DM action/excluded,
-  warnings, and an `apps sync` entry point.
-- Confirm: snapshot checkbox (if available), `--no-dm` equivalent, cancel.
-- Apply: `QProcess` running `pkexec deswitch-helper apply`, plan on stdin, read
-  stdout JSON lines incrementally; map `phase`/`pkg`/`error`/`done` to a
-  progress state machine. Never call core synchronously on the UI thread.
-- Remove view: candidates/shared/orphans from state, confirmation, QProcess.
-- Tests: parser and state machine pure tests; optional `pytest-qt` for widgets.
-- Acceptance: no freeze during a fake long-running helper; cancel/close behavior
-  does not leave a root process orphaned (document if not supported yet).
+See "Landed in this session". Keep `core`/`helper` Qt-free and reuse
+`core.events` in any future GUI work.
 
 ### Milestone 5 — Packaging and host verification
 
-- PKGBUILD: `/usr/bin/deswitch`, root-owned helper, polkit action for
-  `pkexec deswitch-helper`, desktop entry, `python` dependency, optional PySide6.
-- Verify the wheel contains `deswitch/profiles/*.toml`.
-- Host checks:
-  - A1: `install --dry-run` on an already-complete profile asks for no password.
-  - A5: kill the helper mid-pacman; state remains `in_progress`, log exists.
-  - A2–A4 in a VM: session appears, login works, removal restores the package
-    baseline.
-- After installing KDE/GNOME in a VM, run `deswitch apps sync --dry-run`, then
-  `sync`, then verify a second run is a no-op and `apps undo` restores the tree.
-- Measure the probe table from inside Plasma and GNOME; replace every
-  **not measured** cell with an observation.
+Done:
+
+- The wheel contains all four profiles and the `deswitch`, `deswitch-gui`,
+  `deswitch-helper` scripts; it installs and runs in the VM.
+- A1, A5 and A2–A4 in the VM; KDE+GNOME install, `apps sync` round trip and the
+  probe table (see "VM verification").
+- Removal restores an identical package baseline.
+
+Remaining:
+
+- PKGBUILD: `/usr/bin/deswitch`, `/usr/bin/deswitch-gui`, root-owned helper,
+  polkit action for `pkexec deswitch-helper`, desktop entry, `python`
+  dependency, optional PySide6.
+- Exercise the GUI through a seat session with the real polkit agent (the CLI
+  text-agent path is verified).
+- Re-check A1/A5 on a physical host only if the package layout differs from the
+  wheel install used here.
 - CI: ruff + unit on every push; integration job on Arch only.
 
 ## Known traps / invariants
@@ -179,8 +276,22 @@ Files: `src/deswitch/gui/__main__.py`, new GUI modules, tests.
 - A corrupt manifest is refused with its path; never "repair" it by overwriting.
 - Invalid profile/state data must fail at load/status, never at write time or
   inside the root helper.
+- GUI: no core operation that shells out may run on the UI thread. `plan`,
+  `status`, removal preview and `apps sync/undo` go through `CliProcess`;
+  apply/remove go through `HelperProcess`. `gui/present.py` must stay Qt-free so
+  it is testable without a display.
+- GUI cancel/close only terminates the child process. pkexec may leave the
+  elevated helper running; never claim that cancel stops pacman.
+- The probe table is about launchers, not about the entries. KRunner/Kickoff
+  collapse several matches that share a name prefix; search the distinguishing
+  word before concluding "hidden". A session that started before `deswitch
+  probe` may need a re-login (GNOME Shell, KDE ksycoca).
+- The VM's guest disk is disposable; `scripts/vm/README.md` has the reset and
+  screenshot commands. `/tmp` in the guest is tmpfs and does not survive a
+  reboot — keep baselines under `/home/sveto` or copy them to the host.
 - All tests must keep `HOME`/XDG in `tmp_path` and use `FakeRunner`/fakes;
-  `integration` is the only exception and must be read-only.
+  `integration` is the only exception and must be read-only. Qt tests may start
+  a throwaway `python -c` child through `QProcess`; widget tests use fakes.
 
 ## Fresh-session checklist
 
@@ -189,17 +300,21 @@ Files: `src/deswitch/gui/__main__.py`, new GUI modules, tests.
 2. `.venv/bin/pytest -q && .venv/bin/pytest -q -m integration && .venv/bin/ruff check .`
 3. Read `docs/architecture.md`, `docs/app-visibility.md`, this file, and
    `tests/conftest.py`.
-4. Pick milestone 4 (GUI) unless a regression surfaced.
+4. Pick milestone 5 (packaging + real pkexec/GUI verification) unless a
+   regression surfaced.
 5. After each sub-task: run the narrow test file, then the full suite and ruff.
-6. Do not run real `install`/`remove` on the host without a snapshot/VM.
+6. Do not run real `install`/`remove` on the host; use `scripts/vm/`.
 
 ## Definition of done for the next session
 
-- GUI plan/confirm/apply/remove flow implemented with a pure, tested event parser
-  and progress state machine.
-- Package builds and installs the CLI, helper, polkit action and desktop entry.
-- A2–A4 verified in a VM; A1/A5 re-checked on a real host.
-- `apps sync` exercised against a real KDE + GNOME install: second run no-op,
-  `apps undo` restores the tree.
-- Launcher probe table contains observations, not expectations.
+- ✅ GUI plan/confirm/apply/remove flow implemented with a pure, tested event
+  parser and progress state machine.
+- ✅ A1/A5 and A2–A4 verified in the VM; removal restores an identical package
+  baseline.
+- ✅ `apps sync` exercised against a real KDE + GNOME install: second run writes
+  nothing, `apps undo` removes every deswitch-written file.
+- ✅ Launcher probe table contains observations, not expectations.
+- Package builds and installs the CLI, GUI, helper, polkit action and desktop
+  entry; real `pkexec` authentication is exercised from a seat session.
+- Source-level conflict and generic-tool ownership findings are decided.
 - Full unit suite + integration checks + ruff green.

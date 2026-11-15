@@ -78,6 +78,38 @@ is replaced by `pkg` events derived from the printed package list. The GUI reads
 these with `QProcess` (not a thread) and maps them onto a progress state machine;
 the CLI prints them.
 
+## GUI (`deswitch-gui`)
+
+The GUI is a shell around the same CLI and makes no policy decisions of its own:
+
+- plan: `deswitch plan <id> --tier <t> [--no-dm] --json` in a `QProcess`, one
+  JSON document parsed when the child exits;
+- apply/remove: `pkexec deswitch-helper apply|remove`, the plan on stdin, stdout
+  read line by line and mapped through `core.events.Progress` — the same state
+  machine the CLI uses;
+- status, removal preview and app visibility are CLI calls too
+  (`status --json`, `remove --json`, `apps sync|undo --json`);
+- every child process forces `LC_ALL=C`, matching the CLI.
+
+PySide6 is an optional extra; without it the GUI exits with a message naming the
+package. Nothing in `core` or `helper` imports Qt (`tests/test_layering.py`).
+
+Tabs: **Install** (profile/tier, resolved packages and download size, snapshot
+toggle, display-manager decision, excluded packages, warnings, apply, shortcut to
+app visibility), **Remove** (recorded candidates, packages shared with another
+profile, orphans, confirmation), **App visibility** (sync/undo, dry run, counts
+and per-file changes).
+
+The only core call on the UI thread is reading the bundled profile TOMLs (a few
+KiB); everything that shells out is a child process, so a long `plan` or a slow
+transaction never freezes the window.
+
+**Cancellation.** The Cancel button terminates the GUI's child process and kills
+it after five seconds. `pkexec` may not forward the signal to the elevated
+helper, so a running pacman transaction can continue to completion; its outcome
+is still recorded in `state.json` and the log. Closing the window asks first and
+has the same limitation.
+
 ## Pipeline
 
 ```
@@ -124,7 +156,8 @@ Two stores, deliberately separate:
       "previously_present": ["hyprland"],
       "installed_at": "2026-11-15T20:04:11Z",
       "snapshot": "84",
-      "log": "/var/log/deswitch/2026-11-15T20-04-02Z-hyprland.log"
+      "log": "/var/log/deswitch/2026-11-15T20-04-02Z-hyprland.log",
+      "display_manager": "sddm"
     }
   },
   "history": []
@@ -153,6 +186,12 @@ invariants against its own copy of the state file and refuses a request that doe
 not match — the payload comes from an unprivileged process, so it is treated as
 untrusted. pacman has no removal dry-run, so the cascade preview is the recorded
 list plus the current orphan set.
+
+If the state entry records a `display_manager` that deswitch enabled, and that
+unit's package is part of the removal, the helper disables the unit before
+pacman runs and removes a broken `display-manager.service` link afterwards only
+when it points at the recorded unit. A refused transaction re-enables the unit.
+A shared display manager is never disabled.
 
 ### Helper invocation
 
@@ -184,6 +223,12 @@ Exit codes: `0` ok, `1` failed, `2` bad request, `3` locked, `4` snapshot failed
   pacman owner map: every manifest rule (source changed, deleted, gained a
   directive, unmanaged target, dry run, hash mismatch) has a test, and no test
   writes into the real home.
+- `tests/test_gui_present.py` exercises the pure JSON-to-rows helpers without Qt.
+  `tests/test_gui_process.py` starts throwaway `python -c` children through
+  `QProcess` to test line splitting, progress and cancellation.
+  `tests/test_gui_window.py` replaces the processes with signal-emitting fakes,
+  so widget tests never run pacman or pkexec. All three skip when PySide6 (the
+  optional extra) is absent.
 
 ## Roadmap
 
@@ -192,5 +237,5 @@ Exit codes: `0` ok, `1` failed, `2` bad request, `3` locked, `4` snapshot failed
 3. host verification: A1 (no-op install) and A5 (killed mid-transaction)
 4. VM harness: A2–A4 (session appears, login, package baseline restored)
 5. ✅ sync: `apps sync` / `apps undo` — `OnlyShowIn` overrides + `<desktop>-mimeapps.list`
-6. GUI: plan view → confirm → QProcess progress → verify
+6. ✅ GUI: plan view → confirm → QProcess progress → verify
 7. PKGBUILD: `/usr/bin/deswitch`, root-owned helper, polkit action, `.desktop` entry

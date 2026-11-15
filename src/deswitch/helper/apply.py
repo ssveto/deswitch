@@ -109,6 +109,9 @@ class Applier:
         added = set(previous.added) if previous else set()
         already_present = set(self.plan.previously_present)
         added.update(name for name in self.plan.packages if name not in already_present)
+        display_manager = self.plan.display_manager.enable
+        if display_manager is None and previous is not None:
+            display_manager = previous.display_manager
         state.put(
             self.plan.profile,
             ProfileState(
@@ -118,6 +121,7 @@ class Applier:
                 previously_present=self.plan.previously_present,
                 snapshot=snapshot_id,
                 log=str(self.journal.path) if self.journal.path else None,
+                display_manager=display_manager,
             ),
         )
         state.write()
@@ -152,6 +156,7 @@ class Applier:
             installed_at=self.clock() if status == "complete" else entry.installed_at,
             snapshot=entry.snapshot,
             log=entry.log,
+            display_manager=entry.display_manager,
         )
         state.put(self.plan.profile, updated)
         state.write()

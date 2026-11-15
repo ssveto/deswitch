@@ -72,9 +72,17 @@ In priority order:
    (`added` or `previously_present`), the entry is tagged with that profile's
    token. Catches entries nobody enumerated. Profiles absent from
    `/var/lib/deswitch/state.json` never own anything.
-3. **Categories heuristic** — `Categories=` containing `KDE` or `GNOME`.
-   Corroboration only: it can widen an ownership established by 1 or 2, never
-   create one.
+3. **Categories** — `Categories=` containing `KDE` or `GNOME`. For a
+   package-owned entry they **veto** ownership when the entry declares categories
+   and no owner profile declares any of them (a desktop pulled a generic tool as
+   a dependency). They can also widen an established ownership, but never create
+   one. An entry or profile with no categories has no evidence either way and is
+   kept.
+
+The veto exists because package ownership is transitive: KDE's package list
+includes hwloc and Qt utilities, so `lstopo` and `Qt Assistant` would otherwise
+be tagged KDE-only. With the veto they are left untouched; curated `apps.owns`
+entries are never vetoed.
 
 If the root state is unreadable, ownership degrades to the curated rules for
 every bundled profile and package ownership is skipped. `apps sync` says so on
@@ -83,6 +91,19 @@ stderr; it does not guess.
 No match → untouched. That is the desired result for Firefox, kitty, GIMP, and
 for a compositor profile which owns no entries at all (`hyprland.toml`,
 `niri.toml` both have `owns = []`).
+
+Real-host caveat (measured 2026-11-15, fixed afterwards): package ownership also
+catches generic dependencies, so KDE's state pulled in `lstopo` (hwloc) and
+several Qt utilities (`assistant`, `designer`, `linguist`, `qdbusviewer`,
+`qv4l2`, `qvidcap`). The Categories veto now leaves those untouched while still
+writing curated KDE apps such as `org.kde.dolphin.desktop`.
+
+Also measured: three entries carry a packager `NotShowIn` that contradicts the
+owner derived from state (`kdesystemsettings.desktop`,
+`org.freedesktop.IBus.Setup.desktop`, `org.gnome.ColorProfileViewer.desktop`).
+That is now reported as a skip, not a conflict: packager intent wins, nothing is
+written, and `apps sync` exits 0. Conflicts remain for unmanaged or edited
+targets, where the user can act.
 
 A packager directive always wins. deswitch writes an override only when the
 source has neither `OnlyShowIn` nor `NotShowIn`; an existing directive is
@@ -127,18 +148,37 @@ is deliberately honest — see the probe below.
 
 | Session | Surface | Status |
 |---|---|---|
-| Plasma | Kickoff / Kicker menu, Application Dashboard | **not measured** — expected to check `XDG_CURRENT_DESKTOP` (`KServiceGroup`) |
-| Plasma | KRunner (Super → type) | **not measured** — separate code path (`KApplicationTrader`) |
-| GNOME | App grid ("Show Applications") | **not measured** — expected to use `GMenuTree` |
-| GNOME | Super-key search | **not measured** |
+| Plasma | Kickoff / Kicker menu | **honours `OnlyShowIn`** — measured 2026-11-15 in a VM: KDE-only visible, GNOME-only absent, always entry present when searched by its unique word |
+| Plasma | KRunner (Super → type) | **honours `OnlyShowIn`** — measured 2026-11-15: same result as Kickoff, via a separate code path |
+| Plasma | Application Dashboard | **not measured** — not enabled in the default Plasma session |
+| GNOME | App grid ("Show Applications") | **honours `OnlyShowIn`** — measured 2026-11-15: always + GNOME-only shown, KDE-only hidden |
+| GNOME | Super-key search | **honours `OnlyShowIn`** — measured 2026-11-15: always + GNOME-only shown, KDE-only hidden |
 | Hyprland/niri | fuzzel | works only with `filter-desktop=yes` (default `no`, verified in `man 5 fuzzel.ini`) |
-| Hyprland/niri | wofi / rofi | **not measured** |
+| Hyprland/niri | wofi / rofi | **not measured** — no Hyprland/niri session in the VM |
 | Hyprland/niri | waybar custom menus | depends on the module; `wlr/workspaces`-style menus usually bypass it |
 
-The 2026-11-15 development host has neither Plasma nor a GNOME session, so the
-launcher rows remain unmeasured. Run `deswitch probe`, log into each session, and
-replace each **not measured** cell with the observed result. Do not promote an
-expectation to a measurement.
+Measured with `deswitch probe` on an Arch cloud VM (KDE core 469 packages, then
+GNOME core 127 new packages), screenshots taken from the QEMU console. The
+cross-check was GIO's own `should_show()` with `XDG_CURRENT_DESKTOP=KDE` and
+`XDG_CURRENT_DESKTOP=GNOME`: it reported exactly the expected three-way truth
+table, which confirms the mechanism independently of the UI.
+
+Two measurement traps found on the real host:
+
+- KRunner and Kickoff showed only **one** of the three probe entries when the
+  query (`deswitch`, `probe`) matched all of them; the other entries were not
+  filtered, they were collapsed in the result list. Searching the distinguishing
+  word (`everywhere`, `gnome`) revealed the correct entry and showed that the
+  GNOME-only entry really is hidden in Plasma. Do not conclude "hidden" from a
+  shared-prefix query alone.
+- The entries were created after the session started. GNOME Shell needed a
+  re-login before its search cache saw them; KDE's `ksycoca` picked them up after
+  `kbuildsycoca6`/re-login. This is a probe-timing artifact, not a visibility
+  result.
+
+The 2026-11-15 development host has neither Plasma nor a GNOME session; these
+measurements come from the test VM. Hyprland/niri rows still need a real
+compositor session. Do not promote an expectation to a measurement.
 
 Nested sessions: Hyprland does not overwrite an already-set
 `XDG_CURRENT_DESKTOP`, so launching Hyprland from inside Plasma keeps `KDE` and
