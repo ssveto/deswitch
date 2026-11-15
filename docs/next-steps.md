@@ -8,7 +8,7 @@ Handoff for a fresh session. Baseline: 2026-11-15, after milestone 1
 
 ```console
 $ cd /ssd/GitHub/deswitch
-$ .venv/bin/pytest -q                    # 330 unit tests, no pacman/network
+$ .venv/bin/pytest -q                    # 348 unit tests, no pacman/network
 $ .venv/bin/pytest -q -m integration     # 3 read-only checks against real pacman
 $ .venv/bin/ruff check .                 # clean
 $ .venv/bin/deswitch plan kde --tier core
@@ -96,6 +96,17 @@ Current state:
   and profile in the error; `ProfileState` also validates on direct
   construction.
 
+### GUI foundation (started)
+
+- `core/events.py`: pure JSON-lines parser (`parse_line`, `parse_stream`) and a
+  `Progress` state machine covering `plan`/`phase`/`pkg`/`log`/`replacing`/
+  `error`/`done`. Malformed lines become `raw`, unknown objects become
+  `unknown`, both retain the original text. `cli._render` now uses it.
+- `tests/test_layering.py`: AST checks that `core` and `helper` never import
+  Qt, `core` never imports `helper`/`gui`, and `core` has no third-party
+  runtime imports.
+- GUI widgets and `QProcess` wiring are still a stub.
+
 ### Not verified on the development host
 
 - `apps sync` against real KDE/GNOME packages. This host has no
@@ -111,10 +122,10 @@ Current state:
 
 Files: `src/deswitch/gui/__main__.py`, new GUI modules, tests.
 
-- Keep `core` and `helper` Qt-free; add the static AST test if it is still
-  missing.
-- Extract a pure event parser from `cli._render`; test JSON-lines, malformed
-  lines and unknown events without Qt.
+- Keep `core` and `helper` Qt-free; `tests/test_layering.py` enforces it.
+- ✅ Pure event parser and progress state machine live in `core/events.py` and
+  are covered by `tests/test_events.py`. Reuse them; do not duplicate the
+  interpretation in Qt code.
 - Plan view: profile/tier, package count/size, snapshot, DM action/excluded,
   warnings, and an `apps sync` entry point.
 - Confirm: snapshot checkbox (if available), `--no-dm` equivalent, cancel.

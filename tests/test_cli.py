@@ -75,6 +75,23 @@ def test_detect_runs(capsys):
     out = capsys.readouterr().out
     assert "profiles" in out
     assert "display manager" in out
+    assert "polkit agent" in out
+
+
+def test_render_maps_events_and_surfaces_unparseable_lines(capsys):
+    cli._render('{"event": "phase", "name": "install", "state": "start", "total": 2}')
+    cli._render('{"event": "pkg", "name": "dolphin", "current": 1, "total": 2}')
+    cli._render('{"event": "phase", "name": "snapshot", "state": "ok", "id": "84"}')
+    cli._render("warning: a plain line from pacman")
+    cli._render('{"mystery": true}')
+    cli._render("")
+    captured = capsys.readouterr()
+
+    assert "[install] start" in captured.out
+    assert "[1/2] dolphin" in captured.out
+    assert "[snapshot] ok (id 84)" in captured.out
+    assert "warning: a plain line from pacman" in captured.out
+    assert '{"mystery": true}' in captured.out
 
 
 def test_unknown_profile_exits_1(capsys, system):

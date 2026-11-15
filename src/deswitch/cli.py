@@ -19,6 +19,7 @@ from pathlib import Path
 
 from deswitch import __version__
 from deswitch.core import apps as apps_mod
+from deswitch.core import events
 from deswitch.core import overrides as overrides_mod
 from deswitch.core import probe as probe_mod
 from deswitch.core.detect import System, detect
@@ -408,25 +409,20 @@ def _stream(argv: Sequence[str], payload: Mapping[str, object]) -> int:
 
 
 def _render(raw: str) -> None:
-    line = raw.strip()
-    if not line:
+    event = events.parse_line(raw)
+    if event is None:
         return
-    try:
-        event = json.loads(line)
-    except json.JSONDecodeError:
-        print(f"  {line}")
-        return
-    if not isinstance(event, dict):
-        print(f"  {line}")
+    if event.kind in (events.RAW, events.UNKNOWN):
+        print(f"  {event.text}")
         return
 
-    kind = event.get("event")
+    kind = event.kind
     if kind == "phase":
         name = event.get("name")
         state = event.get("state")
         detail = ""
         if name == "snapshot" and state == "ok" and event.get("id"):
-            detail = f" (id {event['id']})"
+            detail = f" (id {event.get('id')})"
         elif name == "snapshot" and state == "skipped":
             detail = f" ({event.get('reason')})"
         elif name == "display_manager" and state == "kept":
