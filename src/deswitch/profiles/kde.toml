@@ -1,0 +1,75 @@
+# KDE Plasma.
+# Package lists are seeds: `deswitch plan kde` resolves them against the real
+# repos before anything is installed, so a stale name fails in the dry-run.
+
+[profile]
+id = "kde"
+name = "KDE Plasma"
+desktop_token = "KDE"
+session_files = [
+  "/usr/share/wayland-sessions/plasma.desktop",
+  "/usr/share/xsessions/plasma.desktop",
+]
+display_managers = ["sddm"]
+
+[packages]
+core = [
+  "plasma-desktop",
+  "plasma-workspace",
+  "plasma-integration",
+  "kscreen",
+  "kscreenlocker",
+  "plasma-pa",
+  "powerdevil",
+  "plasma-nm",
+  "polkit-kde-agent",
+  "xdg-desktop-portal-kde",
+  "kde-gtk-config",
+  "breeze",
+  "breeze-gtk",
+  "systemsettings",
+  "kwallet-pam",
+  "kde-cli-tools",
+]
+recommended = [
+  "dolphin",
+  "konsole",
+  "kate",
+  "ark",
+  "gwenview",
+  "okular",
+  "spectacle",
+  "kcalc",
+  "plasma-systemmonitor",
+  "kwalletmanager",
+  "kmenuedit",
+  "bluedevil",
+  "print-manager",
+]
+# Group names, expanded by pacman. kde-applications alone is ~200 packages.
+full = ["plasma", "kde-applications"]
+
+[apps]
+owns = [
+  "org.kde.dolphin.desktop",
+  "org.kde.konsole.desktop",
+  "org.kde.kate.desktop",
+  "org.kde.gwenview.desktop",
+  "org.kde.okular.desktop",
+  "org.kde.ark.desktop",
+  "org.kde.spectacle.desktop",
+  "org.kde.kcalc.desktop",
+  "org.kde.kwalletmanager.desktop",
+  "org.kde.plasma-systemmonitor.desktop",
+  "org.kde.kmenuedit.desktop",
+  "systemsettings.desktop",
+  "org.kde.discover.desktop",
+]
+categories = ["KDE"]
+
+[apps.defaults]
+"inode/directory" = "org.kde.dolphin.desktop"
+"text/plain" = "org.kde.kate.desktop"
+"image/png" = "org.kde.gwenview.desktop"
+"image/jpeg" = "org.kde.gwenview.desktop"
+"application/pdf" = "org.kde.okular.desktop"

@@ -1,0 +1,104 @@
+import pytest
+
+from deswitch.core import profiles
+from deswitch.core.profiles import ProfileError
+
+EXPECTED_IDS = {"kde", "gnome", "hyprland", "niri"}
+
+
+def test_all_profiles_load():
+    loaded = profiles.load_all()
+    assert set(loaded) == EXPECTED_IDS
+
+
+def test_tokens_are_xdg_current_desktop_values():
+    loaded = profiles.load_all()
+    assert loaded["kde"].desktop_token == "KDE"
+    assert loaded["gnome"].desktop_token == "GNOME"
+    assert loaded["hyprland"].desktop_token == "Hyprland"
+    assert loaded["niri"].desktop_token == "niri"
+
+
+def test_tiers_are_cumulative():
+    kde = profiles.load("kde")
+    core = kde.packages_for("core")
+    recommended = kde.packages_for("recommended")
+    full = kde.packages_for("full")
+    assert set(core) < set(recommended) < set(full)
+    assert "plasma-desktop" in core
+    assert "dolphin" in recommended and "dolphin" not in core
+    assert "kde-applications" in full
+
+
+def test_no_duplicate_packages_within_a_tier():
+    for profile in profiles.load_all().values():
+        for tier in ("core", "recommended", "full"):
+            names = profile.packages[tier]
+            assert len(names) == len(set(names)), f"{profile.id}:{tier}"
+
+
+def test_unknown_tier_rejected():
+    with pytest.raises(ValueError):
+        profiles.load("kde").packages_for("everything")
+
+
+def test_unknown_profile_rejected():
+    with pytest.raises(ProfileError, match="unknown profile"):
+        profiles.load("xfce")
+
+
+def test_parse_rejects_missing_packages():
+    raw = {"profile": {"id": "x", "name": "X", "desktop_token": "X"}}
+    with pytest.raises(ProfileError, match="packages.core"):
+        profiles.parse(raw)
+
+
+def test_parse_rejects_empty_tier():
+    raw = {
+        "profile": {"id": "x", "name": "X", "desktop_token": "X"},
+        "packages": {"core": ["a"], "recommended": [], "full": ["b"]},
+    }
+    with pytest.raises(ProfileError, match="packages.recommended"):
+        profiles.parse(raw)
+
+
+def test_app_defaults_are_parsed():
+    gnome = profiles.load("gnome")
+    assert gnome.apps.defaults["inode/directory"] == "org.gnome.Nautilus.desktop"
+    assert gnome.apps.categories == ("GNOME",)
+
+
+def test_compositor_profiles_own_no_entries():
+    assert profiles.load("hyprland").apps.owns == ()
+    assert profiles.load("niri").apps.owns == ()
+
+
+class FakeEntry:
+    def __init__(self, name: str, text: str) -> None:
+        self.name = name
+        self._text = text
+
+    def read_text(self, encoding: str = "utf-8") -> str:
+        assert encoding == "utf-8"
+        return self._text
+
+
+class FakeRoot:
+    def __init__(self, entries: dict[str, str]) -> None:
+        self._entries = {name: FakeEntry(name, text) for name, text in entries.items()}
+
+    def iterdir(self):
+        return list(self._entries.values())
+
+    def joinpath(self, name: str) -> FakeEntry:
+        return self._entries[name]
+
+
+def test_malformed_toml_is_wrapped_in_profile_error(monkeypatch):
+    monkeypatch.setattr(
+        profiles.resources,
+        "files",
+        lambda _package: FakeRoot({"bad.toml": "[profile\nid = 'x'"}),
+    )
+    with pytest.raises(ProfileError, match="bad.toml"):
+        profiles.load_all()

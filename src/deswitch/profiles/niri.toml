@@ -1,0 +1,39 @@
+# niri — scrollable-tiling Wayland compositor.
+# Portal/polkit choices worth re-checking against the niri wiki before release:
+# niri documents xdg-desktop-portal-gnome (or -gtk) plus a polkit agent.
+
+[profile]
+id = "niri"
+name = "niri"
+desktop_token = "niri"
+session_files = ["/usr/share/wayland-sessions/niri.desktop"]
+display_managers = []
+
+[packages]
+core = [
+  "niri",
+  "xdg-desktop-portal-gnome",
+  "xdg-desktop-portal-gtk",
+  "polkit-gnome",
+  "xdg-user-dirs",
+]
+recommended = [
+  "fuzzel",
+  "waybar",
+  "mako",
+  "swaybg",
+  "grim",
+  "slurp",
+  "wl-clipboard",
+  "kitty",
+]
+full = [
+  "swaync",
+  "nwg-look",
+  "qt6ct",
+  "imv",
+]
+
+[apps]
+owns = []
+categories = []

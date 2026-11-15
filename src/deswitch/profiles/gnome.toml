@@ -1,0 +1,68 @@
+# GNOME.
+# Note: the profile does not install GDM. deswitch keeps whatever display
+# manager already exists and only offers sddm when there is none.
+
+[profile]
+id = "gnome"
+name = "GNOME"
+desktop_token = "GNOME"
+session_files = [
+  "/usr/share/wayland-sessions/gnome.desktop",
+  "/usr/share/xsessions/gnome-xorg.desktop",
+]
+display_managers = ["gdm"]
+
+[packages]
+core = [
+  "gnome-shell",
+  "mutter",
+  "gnome-session",
+  "gnome-settings-daemon",
+  "gnome-control-center",
+  "gnome-backgrounds",
+  "gnome-themes-extra",
+  "gnome-menus",
+  "gvfs",
+  "xdg-desktop-portal-gnome",
+  "gnome-keyring",
+  "xdg-user-dirs-gtk",
+]
+recommended = [
+  "nautilus",
+  "gnome-console",
+  "gnome-text-editor",
+  "loupe",
+  "evince",
+  "file-roller",
+  "gnome-calculator",
+  "gnome-system-monitor",
+  "gnome-disk-utility",
+  "gnome-tweaks",
+  "sushi",
+]
+# The `gnome` group pulls the full app set (baobab, cheese, maps, weather, ...).
+full = ["gnome"]
+
+[apps]
+owns = [
+  "org.gnome.Nautilus.desktop",
+  "org.gnome.Console.desktop",
+  "org.gnome.TextEditor.desktop",
+  "org.gnome.Loupe.desktop",
+  "org.gnome.Evince.desktop",
+  "org.gnome.FileRoller.desktop",
+  "org.gnome.Calculator.desktop",
+  "org.gnome.SystemMonitor.desktop",
+  "org.gnome.baobab.desktop",
+  "org.gnome.DiskUtility.desktop",
+  "org.gnome.tweaks.desktop",
+  "org.gnome.Settings.desktop",
+]
+categories = ["GNOME"]
+
+[apps.defaults]
+"inode/directory" = "org.gnome.Nautilus.desktop"
+"text/plain" = "org.gnome.TextEditor.desktop"
+"image/png" = "org.gnome.Loupe.desktop"
+"image/jpeg" = "org.gnome.Loupe.desktop"
+"application/pdf" = "org.gnome.Evince.desktop"

@@ -1,0 +1,41 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "deswitch"
+version = "0.1.0"
+description = "Install and switch desktop environments on Arch Linux"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "GPL-3.0-or-later" }
+authors = [{ name = "deswitch contributors" }]
+dependencies = []
+
+[project.optional-dependencies]
+gui = ["PySide6>=6.6"]
+dev = ["pytest>=8", "ruff>=0.6"]
+
+[project.scripts]
+deswitch = "deswitch.cli:main"
+deswitch-helper = "deswitch.helper.__main__:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/deswitch"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q -m 'not integration and not network'"
+markers = [
+  "integration: needs a real Arch host or package database",
+  "network: needs network access (never run by default)",
+]
+filterwarnings = ["error"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]

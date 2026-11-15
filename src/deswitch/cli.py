@@ -1,0 +1,490 @@
+"""Command-line interface.
+
+The CLI is the reference implementation of every operation; the GUI is a shell
+around the same core. Anything that needs root is delegated to ``deswitch-helper``
+via pkexec, never executed from here.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+
+from deswitch import __version__
+from deswitch.core import probe as probe_mod
+from deswitch.core.detect import System, detect
+from deswitch.core.pkg import PackageManagerError, Pacman, human_bytes
+from deswitch.core.plan import Plan, PlanError, build_plan
+from deswitch.core.profiles import (
+    DEFAULT_TIER,
+    TIERS,
+    Profile,
+    ProfileError,
+    load,
+    load_all,
+)
+from deswitch.helper.apply import snapshot_argv
+from deswitch.helper.state import (
+    State,
+    StateError,
+    removal_candidates,
+    shared_packages,
+)
+
+EXIT_OK = 0
+EXIT_ERROR = 1
+EXIT_USAGE = 2
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="deswitch",
+        description="Install and switch desktop environments on Arch Linux.",
+    )
+    parser.add_argument("--version", action="version", version=f"deswitch {__version__}")
+    sub = parser.add_subparsers(dest="command")
+
+    sub.add_parser("detect", help="report what deswitch sees on this system").set_defaults(
+        handler=cmd_detect
+    )
+
+    probe_parser = sub.add_parser("probe", help="check which launchers honour OnlyShowIn")
+    probe_parser.add_argument("--clean", action="store_true", help="remove the probe entries")
+    probe_parser.add_argument("--dir", help="applications dir to write into (default: user)")
+    probe_parser.set_defaults(handler=cmd_probe)
+
+    plan_parser = sub.add_parser("plan", help="resolve a profile without installing anything")
+    plan_parser.add_argument("profile", help="profile id, e.g. kde")
+    _add_tier(plan_parser)
+    plan_parser.add_argument("--json", action="store_true", help="print the plan artifact")
+    plan_parser.add_argument(
+        "--no-dm", action="store_true", help="do not install or enable a display manager"
+    )
+    plan_parser.set_defaults(handler=cmd_plan)
+
+    install_parser = sub.add_parser("install", help="install a desktop environment")
+    install_parser.add_argument("profile", help="profile id, e.g. kde")
+    _add_tier(install_parser)
+    install_parser.add_argument("--dry-run", action="store_true", help="show what would run")
+    install_parser.add_argument("--json", action="store_true", help="print the plan artifact")
+    install_parser.add_argument("--yes", action="store_true", help="do not ask for confirmation")
+    install_parser.add_argument(
+        "--no-dm", action="store_true", help="do not install or enable a display manager"
+    )
+    install_parser.add_argument(
+        "--no-snapshot", action="store_true", help="skip the pre-install snapshot"
+    )
+    install_parser.set_defaults(handler=cmd_install)
+
+    remove_parser = sub.add_parser("remove", help="remove a profile deswitch installed")
+    remove_parser.add_argument("profile", help="profile id, e.g. kde")
+    remove_parser.add_argument("--dry-run", action="store_true", help="show what would run")
+    remove_parser.add_argument("--yes", action="store_true", help="do not ask for confirmation")
+    remove_parser.set_defaults(handler=cmd_remove)
+
+    sub.add_parser("status", help="show installed profiles and drift").set_defaults(
+        handler=cmd_status
+    )
+
+    apps_parser = sub.add_parser("apps", help="app visibility (OnlyShowIn overrides)")
+    apps_sub = apps_parser.add_subparsers(dest="apps_command")
+    sync_parser = apps_sub.add_parser("sync", help="write/refresh visibility overrides")
+    sync_parser.add_argument("--dry-run", action="store_true")
+    sync_parser.set_defaults(handler=cmd_apps_sync)
+    apps_parser.set_defaults(handler=lambda _args: _not_implemented("apps"))
+
+    return parser
+
+
+def _add_tier(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--tier", default=DEFAULT_TIER, choices=TIERS)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    handler = getattr(args, "handler", None)
+    if handler is None:
+        parser.print_help()
+        return EXIT_USAGE
+    try:
+        return int(handler(args))
+    except (ProfileError, PlanError, PackageManagerError) as exc:
+        print(f"deswitch: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+
+
+# -- commands --------------------------------------------------------------
+
+
+def cmd_detect(_args: argparse.Namespace) -> int:
+    _print_system(detect())
+    return EXIT_OK
+
+
+def cmd_probe(args: argparse.Namespace) -> int:
+    target = Path(args.dir) if args.dir else None
+    if args.clean:
+        removed = probe_mod.clean(target)
+        if not removed:
+            print("no probe entries found")
+            return EXIT_OK
+        for path in removed:
+            print(f"removed {path}")
+        return EXIT_OK
+
+    written = probe_mod.write(target)
+    print(f"wrote {len(written)} probe entries:")
+    for path in written:
+        print(f"  {path}")
+    print()
+    print("Check each surface and record what you see:")
+    for item in probe_mod.CHECKLIST:
+        print(f"  [ ] {item}")
+    print()
+    print("Expected: 'always' visible everywhere; 'KDE only' only in Plasma;")
+    print("'GNOME only' only in GNOME.")
+    print("Clean up with: deswitch probe --clean")
+    return EXIT_OK
+
+
+def cmd_plan(args: argparse.Namespace) -> int:
+    profile = load(args.profile)
+    system = detect()
+    pacman = _pacman()
+    if not pacman.is_available():
+        print("deswitch: pacman not found", file=sys.stderr)
+        return EXIT_ERROR
+    plan = build_plan(
+        profile,
+        args.tier,
+        system,
+        pacman,
+        dm_request="none" if args.no_dm else "auto",
+    )
+    if args.json:
+        print(json.dumps(plan.to_json(), indent=2))
+        return EXIT_OK
+    _print_plan(plan, profile, system)
+    return EXIT_OK
+
+
+def cmd_install(args: argparse.Namespace) -> int:
+    profile = load(args.profile)
+    system = detect()
+    pacman = _pacman()
+    if not pacman.is_available():
+        print("deswitch: pacman not found", file=sys.stderr)
+        return EXIT_ERROR
+    if not system.is_arch_family:
+        print(
+            f"deswitch: {system.os_id} is not an Arch-family system; continuing anyway",
+            file=sys.stderr,
+        )
+
+    plan = build_plan(
+        profile,
+        args.tier,
+        system,
+        pacman,
+        dm_request="none" if args.no_dm else "auto",
+    )
+    if args.json:
+        print(json.dumps(plan.to_json(), indent=2))
+        return EXIT_OK
+
+    _print_plan(plan, profile, system)
+
+    if args.dry_run:
+        _print_dry_run(plan, no_snapshot=args.no_snapshot)
+        return EXIT_OK
+
+    if plan.is_noop:
+        state = _load_state()
+        entry = state.get(plan.profile) if state else None
+        if entry is not None and entry.status == "complete":
+            print("\nalready installed; nothing to do.")
+            return EXIT_OK
+
+    if not args.yes and not _confirm("\ncontinue?"):
+        print("aborted")
+        return EXIT_ERROR
+
+    extra = ["--no-snapshot"] if args.no_snapshot else []
+    return _elevate("apply", plan.to_json(), extra)
+
+
+def cmd_remove(args: argparse.Namespace) -> int:
+    state = _load_state()
+    if state is None:
+        return EXIT_ERROR
+    entry = state.get(args.profile)
+    if entry is None or entry.status == "removed":
+        print(f"deswitch: profile {args.profile!r} is not installed", file=sys.stderr)
+        return EXIT_ERROR
+
+    candidates = removal_candidates(state, args.profile)
+    shared = shared_packages(state, args.profile)
+    pacman = _pacman()
+    orphans = pacman.orphans() if pacman.is_available() else ()
+
+    print(f"profile       {args.profile} (tier {entry.tier}, status {entry.status})")
+    print(f"would remove  {len(candidates)} packages")
+    for name in candidates:
+        print(f"  - {name}")
+    if shared:
+        print(f"kept          {len(shared)} shared with another profile: {', '.join(shared)}")
+    if orphans:
+        preview = ", ".join(orphans[:10]) + (" ..." if len(orphans) > 10 else "")
+        print(f"orphans       {len(orphans)} (pacman -s removes them too): {preview}")
+
+    if args.dry_run:
+        print("\nwould run (as root):")
+        if candidates:
+            print("  " + shlex.join(pacman.remove_argv(candidates)))
+        else:
+            print("  (nothing to remove; state only)")
+        return EXIT_OK
+
+    if not args.yes and not _confirm("\ncontinue?"):
+        print("aborted")
+        return EXIT_ERROR
+
+    return _elevate(
+        "remove",
+        {"plan_version": 1, "profile": args.profile, "packages": list(candidates)},
+    )
+
+
+def cmd_status(_args: argparse.Namespace) -> int:
+    state = _load_state()
+    system = detect()
+    profiles = load_all()
+    installed = _installed_packages(state)
+
+    if state is None:
+        print("deswitch: state is unreadable; nothing to report", file=sys.stderr)
+        return EXIT_ERROR
+
+    print(f"{'profile':<10} {'status':<12} {'tier':<12} {'added':>5} {'drift':>5} session")
+    if not state.profiles:
+        print("           (nothing installed by deswitch yet)")
+    for profile_id in sorted(profiles):
+        profile = profiles[profile_id]
+        entry = state.get(profile_id)
+        session = "yes" if system.has_session(profile.desktop_token) else "no"
+        if entry is None:
+            print(f"{profile_id:<10} {'-':<12} {'-':<12} {'-':>5} {'-':>5} {session}")
+            continue
+        drift = [name for name in entry.added if name not in installed]
+        print(
+            f"{profile_id:<10} {entry.status:<12} {entry.tier:<12} "
+            f"{len(entry.added):>5} {len(drift):>5} {session}"
+        )
+        if drift:
+            shown = ", ".join(drift[:8]) + (" ..." if len(drift) > 8 else "")
+            print(f"           missing since install: {shown}")
+        if entry.status == "in_progress":
+            print("           transaction did not finish; see " + (entry.log or "the log"))
+        if entry.status == "incomplete":
+            print("           last transaction failed; see " + (entry.log or "the log"))
+    return EXIT_OK
+
+
+def cmd_apps_sync(_args: argparse.Namespace) -> int:
+    return _not_implemented("apps sync")
+
+
+# -- elevation -------------------------------------------------------------
+
+
+def _helper_argv(verb: str) -> list[str]:
+    packaged = shutil.which("deswitch-helper")
+    if packaged:
+        return ["pkexec", packaged, verb]
+    return ["pkexec", sys.executable, "-m", "deswitch.helper", verb]
+
+
+def _elevate(verb: str, payload: Mapping[str, object], extra: Sequence[str] = ()) -> int:
+    return _stream([*_helper_argv(verb), *extra], payload)
+
+
+def _stream(argv: Sequence[str], payload: Mapping[str, object]) -> int:
+    try:
+        with tempfile.TemporaryFile(mode="w+", encoding="utf-8") as errors:
+            process = subprocess.Popen(
+                list(argv),
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=errors,
+                text=True,
+            )
+            assert process.stdin is not None and process.stdout is not None
+            process.stdin.write(json.dumps(payload))
+            process.stdin.close()
+            for line in process.stdout:
+                _render(line)
+            code = process.wait()
+            errors.seek(0)
+            stderr = errors.read()
+    except OSError as exc:
+        print(f"deswitch: cannot run {argv[0]}: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+
+    if stderr.strip():
+        print(stderr.strip(), file=sys.stderr)
+    return code
+
+
+def _render(raw: str) -> None:
+    line = raw.strip()
+    if not line:
+        return
+    try:
+        event = json.loads(line)
+    except json.JSONDecodeError:
+        print(f"  {line}")
+        return
+    if not isinstance(event, dict):
+        print(f"  {line}")
+        return
+
+    kind = event.get("event")
+    if kind == "phase":
+        name = event.get("name")
+        state = event.get("state")
+        detail = ""
+        if name == "snapshot" and state == "ok" and event.get("id"):
+            detail = f" (id {event['id']})"
+        elif name == "snapshot" and state == "skipped":
+            detail = f" ({event.get('reason')})"
+        elif name == "display_manager" and state == "kept":
+            detail = f" ({event.get('existing')})"
+        print(f"[{name}] {state}{detail}")
+    elif kind == "pkg":
+        print(f"  [{event.get('current')}/{event.get('total')}] {event.get('name')}")
+    elif kind == "log":
+        print(f"  | {event.get('line')}")
+    elif kind == "error":
+        print(f"error: {event.get('code')}: {event.get('detail')}", file=sys.stderr)
+    elif kind == "replacing":
+        print(f"  ! {event.get('line')}")
+    elif kind == "done":
+        print("done")
+
+
+# -- output helpers --------------------------------------------------------
+
+
+def _print_plan(plan: Plan, profile: Profile, system: System) -> None:
+    summary = f"{len(plan.packages)} packages, {human_bytes(plan.download_bytes)} download"
+    if plan.previously_present:
+        summary += f"; {len(plan.previously_present)} already present"
+    print(f"profile       {profile.name} ({profile.id})")
+    print(f"tier          {plan.tier}")
+    print(f"to install    {summary}")
+    print(f"session       {_session_status(profile, system)}")
+    print(f"snapshot      {_snapshot_summary(plan, system)}")
+
+    display_manager = plan.display_manager
+    if display_manager.existing:
+        print(f"display mgr   {display_manager.existing} (kept, never changed)")
+        if display_manager.reason:
+            print(f"              {display_manager.reason}")
+    elif display_manager.action == "install" and display_manager.enable:
+        print(f"display mgr   none found; would install and enable {display_manager.enable}")
+    elif display_manager.action == "enable" and display_manager.enable:
+        print(f"display mgr   none found; would enable installed {display_manager.enable}")
+    else:
+        print("display mgr   none found; no display manager would be enabled")
+        if display_manager.reason:
+            print(f"              {display_manager.reason}")
+    if plan.excluded:
+        print(f"excluded      {', '.join(plan.excluded)} (foreign display manager)")
+
+
+def _snapshot_summary(plan: Plan, system: System) -> str:
+    if not plan.snapshot.requested:
+        return f"unavailable ({system.root_fs or 'unknown'} root, no snapshot tool)"
+    where = f", config {plan.snapshot.config}" if plan.snapshot.config else ""
+    return f"{plan.snapshot.tool}{where} (automatic)"
+
+
+def _print_dry_run(plan: Plan, *, no_snapshot: bool) -> None:
+    pacman = _pacman()
+    print("\nwould run (as root):")
+    if plan.snapshot.requested and not no_snapshot:
+        print("  " + shlex.join(snapshot_argv(plan.snapshot, plan.profile)))
+    if plan.packages:
+        print("  " + shlex.join(pacman.install_argv(plan.packages)))
+    if plan.display_manager.enable:
+        print(f"  systemctl enable {plan.display_manager.enable}.service")
+    print("  " + shlex.join(_helper_argv("apply")) + "  (plan on stdin)")
+
+
+def _session_status(profile: Profile, system: System) -> str:
+    if system.has_session(profile.desktop_token):
+        return f"{profile.desktop_token} session already present"
+    return f"{profile.desktop_token} session not present yet"
+
+
+def _print_system(system: System) -> None:
+    family = "arch family" if system.is_arch_family else "not arch"
+    print(f"os              {system.os_id} ({family})")
+    print(f"root fs         {system.root_fs or 'unknown'}")
+    print(f"display manager {system.display_manager or 'none detected'}")
+    print(f"current desktop {system.current_desktop or 'unset'}")
+    print(f"launchers       {', '.join(system.launchers) or 'none detected'}")
+    print(f"snapshots       {', '.join(system.snapshot_tools) or 'none detected'}")
+    print(f"profiles        {', '.join(sorted(load_all()))}")
+    print("sessions")
+    if not system.sessions:
+        print("  none")
+    for token, paths in sorted(system.sessions.items()):
+        for path in paths:
+            print(f"  {token:<10} {path}")
+
+
+# -- small utilities -------------------------------------------------------
+
+
+def _pacman() -> Pacman:
+    return Pacman()
+
+
+def _load_state() -> State | None:
+    try:
+        return State.read()
+    except StateError as exc:
+        print(f"deswitch: {exc}", file=sys.stderr)
+        return None
+
+
+def _installed_packages(state: State | None) -> frozenset[str]:
+    if state is None or not state.profiles:
+        return frozenset()
+    names = sorted({name for entry in state.profiles.values() for name in entry.added})
+    pacman = _pacman()
+    if not pacman.is_available():
+        # Without pacman we cannot detect drift; assume everything is present.
+        return frozenset(names)
+    return pacman.installed(names)
+
+
+def _confirm(question: str) -> bool:
+    if not sys.stdin.isatty():
+        print("deswitch: refusing to proceed without a terminal; pass --yes", file=sys.stderr)
+        return False
+    return input(f"{question} [y/N] ").strip().lower() in ("y", "yes")
+
+
+def _not_implemented(what: str) -> int:
+    print(f"deswitch: '{what}' is not implemented yet", file=sys.stderr)
+    return EXIT_USAGE

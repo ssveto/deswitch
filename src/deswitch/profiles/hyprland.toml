@@ -1,0 +1,47 @@
+# Hyprland.
+# There is no Arch group for a compositor, so this profile *is* the session kit:
+# compositor + portal + polkit agent + notification daemon + launcher.
+# No app defaults: Hyprland owns no .desktop entries of its own.
+
+[profile]
+id = "hyprland"
+name = "Hyprland"
+desktop_token = "Hyprland"
+session_files = [
+  "/usr/share/wayland-sessions/hyprland.desktop",
+  "/usr/share/wayland-sessions/hyprland-uwsm.desktop",
+]
+display_managers = []
+
+[packages]
+core = [
+  "hyprland",
+  "xdg-desktop-portal-hyprland",
+  "xdg-desktop-portal-gtk",
+  "hyprpolkitagent",
+  "xdg-user-dirs",
+]
+recommended = [
+  "fuzzel",
+  "waybar",
+  "mako",
+  "swaybg",
+  "grim",
+  "slurp",
+  "wl-clipboard",
+  "kitty",
+  "hypridle",
+  "hyprlock",
+  "hyprpaper",
+]
+full = [
+  "swaync",
+  "nwg-look",
+  "qt6ct",
+  "wl-clip-persist",
+  "imv",
+]
+
+[apps]
+owns = []
+categories = []
