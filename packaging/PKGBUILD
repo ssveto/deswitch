@@ -23,7 +23,7 @@ source=(
 )
 # scripts/package.sh verifies these against the deterministic source archive.
 # Run it with --update-checksums after changing a build input.
-sha256sums=('958fb0e2c750f54170ba83a19e291344e2bfa7e61348d17e5822ae02ba629029' 'b6e9d6ccfce7cc8bbffbc0e78cb80047897baddcb64e76d4c907cce79f5c73fe' '761d6965f08f5101cfb296452f22c5ce297e261d3bffc80fda38e81110297c1a' '9c8eff4bf5a39e9be150e28cb678f3d0d12bd5fc86cb86a55893d53af0548692' '3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986')
+sha256sums=('70ed10fe4318b51b02a21a9b7ab780901cbef21d21d8c1c6e27a91f16e2ed2db' 'b6e9d6ccfce7cc8bbffbc0e78cb80047897baddcb64e76d4c907cce79f5c73fe' '761d6965f08f5101cfb296452f22c5ce297e261d3bffc80fda38e81110297c1a' '9c8eff4bf5a39e9be150e28cb678f3d0d12bd5fc86cb86a55893d53af0548692' '3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986')
 
 build() {
   cd "$pkgname-$pkgver"
