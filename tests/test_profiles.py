@@ -102,3 +102,46 @@ def test_malformed_toml_is_wrapped_in_profile_error(monkeypatch):
     )
     with pytest.raises(ProfileError, match="bad.toml"):
         profiles.load_all()
+
+
+def base_profile() -> dict:
+    return {
+        "profile": {
+            "id": "x",
+            "name": "X",
+            "desktop_token": "X",
+            "session_files": ["/usr/share/wayland-sessions/x.desktop"],
+            "display_managers": ["sddm"],
+        },
+        "packages": {"core": ["a"], "recommended": ["b"], "full": ["c"]},
+        "apps": {"owns": ["x.desktop"], "categories": [], "defaults": {}},
+    }
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        (("profile", "id", "X"), "profile id"),
+        (("profile", "desktop_token", "-X"), "desktop_token"),
+        (("profile", "session_files", ["relative/x.desktop"]), "session file"),
+        (("profile", "display_managers", ["SDDM"]), "display manager"),
+        (("apps", "owns", ["sub/x.desktop"]), "flat"),
+        (("apps", "defaults", {"textplain": "x.desktop"}), "apps.defaults"),
+        (("apps", "defaults", {"text/plain": "x"}), "apps.defaults"),
+        (("packages", "core", ["bad name"]), "invalid name"),
+        (("packages", "recommended", ["a"]), "cumulative"),
+    ],
+)
+def test_parse_rejects_invalid_bundled_data(change, message):
+    raw = base_profile()
+    section, key, value = change
+    raw[section][key] = value
+    with pytest.raises(ProfileError, match=message):
+        profiles.parse(raw, "x.toml")
+
+
+def test_parse_accepts_the_valid_base_profile():
+    parsed = profiles.parse(base_profile(), "x.toml")
+    assert parsed.id == "x"
+    assert parsed.apps.owns == ("x.desktop",)
+

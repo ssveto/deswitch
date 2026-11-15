@@ -116,6 +116,72 @@ def test_owner_returns_none_when_nothing_owns_the_path():
     assert Pacman(runner=runner).owner("/nope") is None
 
 
+def test_owners_mixes_owned_and_unowned_paths_in_one_call(tmp_path):
+    owned = tmp_path / "a.desktop"
+    unowned = tmp_path / "b.desktop"
+    runner = FakeRunner(
+        returncode=1,
+        stdout=f"{owned} is owned by dolphin 25.08.1-1\n",
+        stderr=f"error: No package owns {unowned}\n",
+    )
+
+    result = Pacman(runner=runner).owners([owned, unowned])
+
+    assert result == {owned: "dolphin"}
+    assert len(runner.calls) == 1
+    assert runner.calls[0] == ["pacman", "-Qo", "--", str(owned), str(unowned)]
+
+
+def test_owners_parses_stdout_even_when_pacman_exits_nonzero(tmp_path):
+    path = tmp_path / "x.desktop"
+    runner = FakeRunner(returncode=1, stdout=f"{path} is owned by kde-gtk-config 1-1\n")
+    assert Pacman(runner=runner).owners([path]) == {path: "kde-gtk-config"}
+
+
+def test_owners_chunks_large_batches(tmp_path):
+    paths = [tmp_path / f"{index:04d}.desktop" for index in range(513)]
+    runner = FakeRunner(returncode=1)
+    Pacman(runner=runner).owners(paths)
+
+    assert [len(call) - 3 for call in runner.calls] == [256, 256, 1]
+    assert all(call[:3] == ["pacman", "-Qo", "--"] for call in runner.calls)
+
+
+def test_owners_deduplicates_paths_and_normalises_them(tmp_path):
+    path = tmp_path / "x.desktop"
+    runner = FakeRunner(returncode=1, stdout=f"{path} is owned by dolphin 1\n")
+    result = Pacman(runner=runner).owners([path, path, tmp_path / "." / "x.desktop"])
+
+    assert result == {path: "dolphin"}
+    assert len(runner.calls) == 1
+    assert runner.calls[0].count(str(path)) == 1
+
+
+def test_owners_handles_a_path_with_spaces(tmp_path):
+    path = tmp_path / "my apps" / "foo bar.desktop"
+    runner = FakeRunner(stdout=f"{path} is owned by some-package 1.0-1\n")
+    assert Pacman(runner=runner).owners([path]) == {path: "some-package"}
+
+
+def test_owners_forces_the_c_locale(tmp_path):
+    runner = FakeRunner(returncode=1)
+    Pacman(runner=runner).owners([tmp_path / "x.desktop"])
+    assert runner.kwargs[0]["env"]["LC_ALL"] == "C"
+
+
+def test_owners_empty_input_never_calls_pacman():
+    runner = FakeRunner()
+    assert Pacman(runner=runner).owners([]) == {}
+    assert runner.calls == []
+
+
+def test_owner_is_a_wrapper_over_owners(tmp_path):
+    path = tmp_path / "x.desktop"
+    runner = FakeRunner(stdout=f"{path} is owned by dolphin 1\n")
+    assert Pacman(runner=runner).owner(path) == "dolphin"
+    assert runner.calls[0] == ["pacman", "-Qo", "--", str(path)]
+
+
 def test_install_argv_is_explicit_and_cannot_inject_options():
     argv = Pacman(runner=FakeRunner()).install_argv(["dolphin"])
     assert argv == [

@@ -18,6 +18,8 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from deswitch import __version__
+from deswitch.core import apps as apps_mod
+from deswitch.core import overrides as overrides_mod
 from deswitch.core import probe as probe_mod
 from deswitch.core.detect import System, detect
 from deswitch.core.pkg import PackageManagerError, Pacman, human_bytes
@@ -96,9 +98,15 @@ def build_parser() -> argparse.ArgumentParser:
     apps_parser = sub.add_parser("apps", help="app visibility (OnlyShowIn overrides)")
     apps_sub = apps_parser.add_subparsers(dest="apps_command")
     sync_parser = apps_sub.add_parser("sync", help="write/refresh visibility overrides")
-    sync_parser.add_argument("--dry-run", action="store_true")
+    sync_parser.add_argument("--dry-run", action="store_true", help="show what would change")
+    sync_parser.add_argument("--json", action="store_true", help="print a machine-readable report")
     sync_parser.set_defaults(handler=cmd_apps_sync)
-    apps_parser.set_defaults(handler=lambda _args: _not_implemented("apps"))
+    undo_parser = apps_sub.add_parser("undo", help="remove the overrides deswitch wrote")
+    undo_parser.add_argument(
+        "--force", action="store_true", help="also remove files edited since deswitch wrote them"
+    )
+    undo_parser.set_defaults(handler=cmd_apps_undo)
+    apps_parser.set_defaults(handler=lambda _args: _apps_usage(apps_parser))
 
     return parser
 
@@ -116,7 +124,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         return EXIT_USAGE
     try:
         return int(handler(args))
-    except (ProfileError, PlanError, PackageManagerError) as exc:
+    except (ProfileError, PlanError, PackageManagerError, overrides_mod.OverrideError) as exc:
+        print(f"deswitch: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    except OSError as exc:
         print(f"deswitch: {exc}", file=sys.stderr)
         return EXIT_ERROR
 
@@ -298,8 +309,61 @@ def cmd_status(_args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
-def cmd_apps_sync(_args: argparse.Namespace) -> int:
-    return _not_implemented("apps sync")
+def cmd_apps_sync(args: argparse.Namespace) -> int:
+    profiles = load_all()
+    state = _state_for_apps()
+    installed = _installed_profiles(state)
+
+    index = apps_mod.build_index(apps_mod.xdg_data_dirs())
+    package_owners = _package_owners(index) if installed else {}
+    ownership = apps_mod.ownership_map(
+        index,
+        profiles,
+        _profile_packages(state) if state is not None else None,
+        package_owners,
+    )
+
+    try:
+        manifest = overrides_mod.Manifest.read()
+    except overrides_mod.OverrideError as exc:
+        print(f"deswitch: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+
+    report = overrides_mod.sync(
+        index=index,
+        ownership=ownership,
+        profiles=profiles,
+        installed=installed,
+        manifest=manifest,
+        dry_run=args.dry_run,
+    )
+    if args.json:
+        print(json.dumps(report.to_json(), indent=2))
+    else:
+        _print_change_report("apps sync", report, dry_run=args.dry_run)
+        if report.refresh_missing:
+            print(
+                "deswitch: update-desktop-database not found; launchers may need a re-login",
+                file=sys.stderr,
+            )
+    return EXIT_ERROR if report.has_conflicts else EXIT_OK
+
+
+def cmd_apps_undo(args: argparse.Namespace) -> int:
+    try:
+        manifest = overrides_mod.Manifest.read()
+    except overrides_mod.OverrideError as exc:
+        print(f"deswitch: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+
+    report = overrides_mod.undo(manifest=manifest, force=args.force)
+    _print_change_report("apps undo", report)
+    if report.refresh_missing:
+        print(
+            "deswitch: update-desktop-database not found; launchers may need a re-login",
+            file=sys.stderr,
+        )
+    return EXIT_ERROR if report.has_conflicts else EXIT_OK
 
 
 # -- elevation -------------------------------------------------------------
@@ -408,6 +472,8 @@ def _print_plan(plan: Plan, profile: Profile, system: System) -> None:
             print(f"              {display_manager.reason}")
     if plan.excluded:
         print(f"excluded      {', '.join(plan.excluded)} (foreign display manager)")
+    for warning in plan.warnings:
+        print(f"warning       {warning}")
 
 
 def _snapshot_summary(plan: Plan, system: System) -> str:
@@ -439,7 +505,11 @@ def _print_system(system: System) -> None:
     family = "arch family" if system.is_arch_family else "not arch"
     print(f"os              {system.os_id} ({family})")
     print(f"root fs         {system.root_fs or 'unknown'}")
-    print(f"display manager {system.display_manager or 'none detected'}")
+    manager = system.display_manager or "none detected"
+    if system.display_manager_broken:
+        manager += " (broken symlink)"
+    print(f"display manager {manager}")
+    print(f"polkit agent    {system.polkit_agent or 'none detected'}")
     print(f"current desktop {system.current_desktop or 'unset'}")
     print(f"launchers       {', '.join(system.launchers) or 'none detected'}")
     print(f"snapshots       {', '.join(system.snapshot_tools) or 'none detected'}")
@@ -450,6 +520,10 @@ def _print_system(system: System) -> None:
     for token, paths in sorted(system.sessions.items()):
         for path in paths:
             print(f"  {token:<10} {path}")
+    if system.unidentified_sessions:
+        print("sessions without DesktopNames")
+        for path in system.unidentified_sessions:
+            print(f"  {path}")
 
 
 # -- small utilities -------------------------------------------------------
@@ -457,6 +531,85 @@ def _print_system(system: System) -> None:
 
 def _pacman() -> Pacman:
     return Pacman()
+
+
+def _state_for_apps() -> State | None:
+    """Root state, or ``None`` when unreadable.
+
+    ``apps sync`` still works without it: curated ``apps.owns`` rules are enough
+    to write overrides, and the package-ownership fallback is simply unavailable.
+    """
+    try:
+        return State.read()
+    except StateError as exc:
+        print(
+            f"deswitch: warning: {exc}; app ownership falls back to curated rules",
+            file=sys.stderr,
+        )
+        return None
+
+
+def _installed_profiles(state: State | None) -> set[str] | None:
+    if state is None:
+        return None
+    return {
+        profile_id
+        for profile_id, entry in state.profiles.items()
+        if entry.status != "removed"
+    }
+
+
+def _profile_packages(state: State) -> dict[str, frozenset[str]]:
+    installed = _installed_profiles(state) or set()
+    return {
+        profile_id: frozenset(
+            (*state.profiles[profile_id].added, *state.profiles[profile_id].previously_present)
+        )
+        for profile_id in installed
+    }
+
+
+def _package_owners(index: dict[str, Path]) -> dict[Path, str]:
+    pacman = _pacman()
+    if not pacman.is_available() or not index:
+        return {}
+    try:
+        return dict(pacman.owners(list(index.values())))
+    except PackageManagerError as exc:
+        print(f"deswitch: warning: package ownership unavailable: {exc}", file=sys.stderr)
+        return {}
+
+
+def _print_change_report(
+    title: str,
+    report: overrides_mod.SyncReport | overrides_mod.UndoReport,
+    *,
+    dry_run: bool = False,
+) -> None:
+    counts = {
+        action: report.count(action)
+        for action in (overrides_mod.WRITE, overrides_mod.REMOVE, overrides_mod.SKIP,
+                       overrides_mod.CONFLICT)
+    }
+    print(
+        f"{title}: {counts[overrides_mod.WRITE]} written, "
+        f"{counts[overrides_mod.REMOVE]} removed, "
+        f"{counts[overrides_mod.SKIP]} skipped, "
+        f"{counts[overrides_mod.CONFLICT]} conflicts"
+    )
+    if dry_run:
+        print("(dry run: nothing was changed)")
+    for change in report.changes:
+        line = f"  {change.action:<8} {change.kind:<8} {change.name}"
+        if change.reason:
+            line += f"  {change.reason}"
+        print(line)
+
+
+def _apps_usage(parser: argparse.ArgumentParser) -> int:
+    parser.print_usage(sys.stderr)
+    print("deswitch: specify 'apps sync' or 'apps undo'", file=sys.stderr)
+    return EXIT_USAGE
 
 
 def _load_state() -> State | None:
@@ -483,8 +636,3 @@ def _confirm(question: str) -> bool:
         print("deswitch: refusing to proceed without a terminal; pass --yes", file=sys.stderr)
         return False
     return input(f"{question} [y/N] ").strip().lower() in ("y", "yes")
-
-
-def _not_implemented(what: str) -> int:
-    print(f"deswitch: '{what}' is not implemented yet", file=sys.stderr)
-    return EXIT_USAGE

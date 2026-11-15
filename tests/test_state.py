@@ -118,3 +118,51 @@ def test_previously_present_is_never_a_removal_candidate():
         ),
     )
     assert removal_candidates(state, "kde") == ("dolphin",)
+
+
+def write_state(tmp_path: Path, payload: object) -> Path:
+    path = tmp_path / "state.json"
+    path.write_text(json.dumps(payload))
+    return path
+
+
+@pytest.mark.parametrize(
+    ("key", "entry", "message"),
+    [
+        ("../kde", {"tier": "core", "status": "complete"}, "invalid profile key"),
+        ("KDE", {"tier": "core", "status": "complete"}, "invalid profile key"),
+        ("kde", {"tier": "everything", "status": "complete"}, "unknown tier"),
+        ("kde", {"tier": "core", "status": "complete", "added": ["-rf"]}, "invalid package"),
+        (
+            "kde",
+            {"tier": "core", "status": "complete", "previously_present": ["bad name"]},
+            "invalid package",
+        ),
+    ],
+)
+def test_state_rejects_untrusted_keys_tiers_and_packages(tmp_path: Path, key, entry, message):
+    path = write_state(tmp_path, {"version": 1, "profiles": {key: entry}})
+    with pytest.raises(StateError, match=message):
+        State.read(path)
+
+
+def test_state_error_names_the_file_and_profile(tmp_path: Path):
+    path = write_state(
+        tmp_path,
+        {
+            "version": 1,
+            "profiles": {
+                "kde": {"tier": "core", "status": "complete", "added": ["-rf"]}
+            },
+        },
+    )
+    with pytest.raises(StateError, match=r"state\.json.*kde"):
+        State.read(path)
+
+
+def test_direct_profile_state_construction_is_validated():
+    with pytest.raises(StateError, match="unknown tier"):
+        ProfileState(tier="everything", status="complete")
+    with pytest.raises(StateError, match="invalid package"):
+        ProfileState(tier="core", status="complete", added=("--force",))
+

@@ -13,6 +13,9 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from deswitch.core.profiles import TIERS
+from deswitch.core.validation import PROFILE_RE, is_package
+
 STATE_DIR = Path("/var/lib/deswitch")
 STATE_PATH = STATE_DIR / "state.json"
 LOG_DIR = Path("/var/log/deswitch")
@@ -37,6 +40,11 @@ class ProfileState:
     def __post_init__(self) -> None:
         if self.status not in STATUSES:
             raise StateError(f"unknown status {self.status!r}")
+        if self.tier not in TIERS:
+            raise StateError(f"unknown tier {self.tier!r}; expected one of {', '.join(TIERS)}")
+        for name in (*self.added, *self.previously_present):
+            if not is_package(name):
+                raise StateError(f"invalid package name {name!r}")
 
     def to_json(self) -> dict[str, object]:
         return {
@@ -103,10 +111,17 @@ class State:
         history = raw.get("history") or []
         if not isinstance(history, list):
             raise StateError(f"{target}: 'history' must a list")
+        profiles: dict[str, ProfileState] = {}
+        for name, value in profiles_raw.items():
+            key = str(name)
+            if not PROFILE_RE.fullmatch(key):
+                raise StateError(f"{target}: invalid profile key {key!r}")
+            try:
+                profiles[key] = ProfileState.from_json(value)
+            except StateError as exc:
+                raise StateError(f"{target}: profile {key!r}: {exc}") from exc
         return cls(
-            profiles={
-                str(name): ProfileState.from_json(value) for name, value in profiles_raw.items()
-            },
+            profiles=profiles,
             history=[entry for entry in history if isinstance(entry, dict)],
             path=target,
         )

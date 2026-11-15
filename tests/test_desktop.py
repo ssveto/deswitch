@@ -108,6 +108,21 @@ def test_hidden_flags():
     assert not Entry.from_text("[Desktop Entry]\nNoDisplay=false\n").is_hidden
 
 
+def test_count_sees_duplicates_and_ignores_localized_keys():
+    entry = Entry.from_text(
+        "[Desktop Entry]\n"
+        "OnlyShowIn=KDE;\n"
+        "OnlyShowIn=GNOME;\n"
+        "OnlyShowIn[de]=KDE;\n"
+        "\n"
+        "[Desktop Action new-window]\n"
+        "OnlyShowIn=GNOME;\n"
+    )
+    assert entry.count("OnlyShowIn") == 2
+    assert entry.count("NotShowIn") == 0
+    assert entry.count("OnlyShowIn", group="Desktop Action new-window") == 1
+
+
 def test_desktop_id_relative_to_data_dir(tmp_path: Path):
     data = tmp_path / "usr/share"
     nested = data / "applications" / "kde4" / "dolphin.desktop"

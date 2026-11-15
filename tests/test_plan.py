@@ -1,3 +1,5 @@
+import tomllib
+
 import pytest
 
 from deswitch.core.detect import System
@@ -11,7 +13,13 @@ from deswitch.core.plan import (
     expand_groups,
 )
 from deswitch.core.profiles import DEFAULT_TIER, load
+from deswitch.core.profiles import parse as profiles_parse
 from fakes import FakePacman
+
+
+def profile_from_text(text: str):
+    return profiles_parse(tomllib.loads(text))
+
 
 SYSTEM = System(
     os_id="endeavouros",
@@ -266,3 +274,81 @@ def test_json_defaults_are_lenient_about_unknown_fields():
     )
     assert plan.snapshot.requested is True
     assert plan.snapshot.tool == "snapper"
+    assert plan.warnings == ()
+
+
+COMPOSITOR = """
+[profile]
+id = "compositor"
+name = "Compositor"
+desktop_token = "Compositor"
+
+[packages]
+core = ["compositor-bin"]
+recommended = ["launcher"]
+full = ["terminal"]
+"""
+
+COMPOSITOR_WITH_POLKIT = COMPOSITOR.replace(
+    'core = ["compositor-bin"]', 'core = ["compositor-bin", "hyprpolkitagent"]'
+)
+
+
+def test_a_compositor_without_a_polkit_agent_warns():
+    system = System(**{**SYSTEM.__dict__, "display_manager": None, "polkit_agent": None})
+    plan = build_plan(
+        profile_from_text(COMPOSITOR), "core", system, FakePacman(resolved=())
+    )
+    assert len(plan.warnings) == 1
+    assert "polkit" in plan.warnings[0]
+
+
+def test_a_detected_polkit_agent_suppresses_the_warning():
+    system = System(
+        **{
+            **SYSTEM.__dict__,
+            "display_manager": None,
+            "polkit_agent": "hyprpolkitagent",
+        }
+    )
+    plan = build_plan(
+        profile_from_text(COMPOSITOR), "core", system, FakePacman(resolved=())
+    )
+    assert plan.warnings == ()
+
+
+def test_a_profile_that_installs_a_polkit_agent_does_not_warn():
+    system = System(**{**SYSTEM.__dict__, "display_manager": None, "polkit_agent": None})
+    plan = build_plan(
+        profile_from_text(COMPOSITOR_WITH_POLKIT),
+        "core",
+        system,
+        FakePacman(resolved=()),
+    )
+    assert plan.warnings == ()
+
+
+def test_a_desktop_profile_does_not_get_the_polkit_warning():
+    system = System(**{**SYSTEM.__dict__, "display_manager": None, "polkit_agent": None})
+    plan = build_plan(load("kde"), "core", system, FakePacman(resolved=("sddm",)))
+    assert plan.warnings == ()
+
+
+def test_a_broken_display_manager_symlink_is_warned_about():
+    system = System(
+        **{
+            **SYSTEM.__dict__,
+            "display_manager": "sddm",
+            "display_manager_broken": True,
+        }
+    )
+    plan = build_plan(load("kde"), "core", system, FakePacman())
+    assert any("broken symlink" in warning for warning in plan.warnings)
+    assert any("sddm" in warning for warning in plan.warnings)
+
+
+def test_warnings_are_part_of_the_plan_json():
+    plan = Plan(profile="kde", tier="core", warnings=("watch out",))
+    payload = plan.to_json()
+    assert payload["warnings"] == ["watch out"]
+    assert Plan.from_json(payload) == plan

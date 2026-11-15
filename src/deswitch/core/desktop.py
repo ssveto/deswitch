@@ -190,6 +190,27 @@ class Entry:
         raw.insert(insert_at, f"{key}={value}{newline}")
         return Entry("".join(raw))
 
+    def count(self, key: str, group: str = DEFAULT_GROUP) -> int:
+        """Number of non-localized ``key`` lines in ``group``.
+
+        The desktop-entry spec says a key must not appear twice. A duplicated
+        visibility directive therefore means the file is packager-controlled in
+        a way deswitch cannot reason about, so the caller skips it rather than
+        guessing which line wins.
+        """
+        lines = self._logical_lines()
+        span = self._group_range(lines, group)
+        if span is None:
+            return 0
+        start, end = span
+        return sum(
+            1
+            for index in range(start + 1, end)
+            if (match := KEY_RE.match(lines[index]))
+            and match.group("key") == key
+            and match.group("locale") is None
+        )
+
     def unset(self, key: str, group: str = DEFAULT_GROUP) -> Entry:
         raw = self._raw_lines()
         lines = self._logical_lines()

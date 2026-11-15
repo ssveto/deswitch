@@ -17,14 +17,9 @@ from deswitch.core.dm import DmDecision
 from deswitch.core.dm import decide as decide_dm
 from deswitch.core.pkg.base import PackageManager
 from deswitch.core.profiles import TIERS, Profile
+from deswitch.core.validation import PACKAGE_RE, PROFILE_RE, UNIT_NAME_RE
 
 PLAN_VERSION = 1
-
-# The helper runs as root with a plan that came from an unprivileged process, so
-# both identifiers are validated before they reach argv or a log filename.
-PROFILE_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
-PACKAGE_RE = re.compile(r"^[A-Za-z0-9@._+][A-Za-z0-9@._+-]*$")
-UNIT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.@-]*$")
 
 
 class PlanError(Exception):
@@ -56,6 +51,7 @@ class Plan:
     download_bytes: int = 0
     snapshot: SnapshotPlan = dataclasses.field(default_factory=SnapshotPlan)
     display_manager: DisplayManagerPlan = dataclasses.field(default_factory=DisplayManagerPlan)
+    warnings: tuple[str, ...] = ()
     created_at: str = ""
 
     @property
@@ -73,6 +69,7 @@ class Plan:
             "download_bytes": self.download_bytes,
             "snapshot": dataclasses.asdict(self.snapshot),
             "display_manager": dataclasses.asdict(self.display_manager),
+            "warnings": list(self.warnings),
             "created_at": self.created_at,
         }
 
@@ -142,6 +139,7 @@ class Plan:
             download_bytes=download_bytes,
             snapshot=snapshot,
             display_manager=display_manager,
+            warnings=strings("warnings"),
             created_at=str(data.get("created_at", "")),
         )
 
@@ -199,6 +197,23 @@ def _display_manager_plan(system: System, decision: DmDecision) -> DisplayManage
     )
 
 
+def _plan_warnings(profile: Profile, system: System) -> tuple[str, ...]:
+    warnings: list[str] = []
+    compositor = not profile.display_managers
+    provides_polkit = any("polkit" in name for name in profile.all_packages)
+    if compositor and system.polkit_agent is None and not provides_polkit:
+        warnings.append(
+            "no polkit agent detected; graphical authentication will fail until one "
+            "is installed (for example hyprpolkitagent or polkit-gnome)"
+        )
+    if system.display_manager_broken:
+        warnings.append(
+            f"display-manager.service is a broken symlink ({system.display_manager}); "
+            "it is kept as-is but will not start"
+        )
+    return tuple(warnings)
+
+
 def build_plan(
     profile: Profile,
     tier: str,
@@ -239,5 +254,6 @@ def build_plan(
         download_bytes=resolved.download_bytes,
         snapshot=_snapshot_plan(system),
         display_manager=_display_manager_plan(system, decision),
+        warnings=_plan_warnings(profile, system),
         created_at=stamp,
     )

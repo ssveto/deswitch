@@ -26,6 +26,11 @@ Which = Callable[[str], str | None]
 TARGET_NOT_FOUND_RE = re.compile(r"target not found:\s*(\S+)")
 PACKAGE_NOT_FOUND_RE = re.compile(r"package ['\"]?([^'\"\s]+)['\"]? was not found")
 
+# `pacman -Qo` takes one path per argument. Batch them: one process per few
+# hundred paths instead of one per desktop entry. 256 keeps a single argv well
+# below ARG_MAX even for long paths, and makes failures cheap to retry by chunk.
+OWNERS_CHUNK = 256
+
 
 class Pacman:
     binary = "pacman"
@@ -73,11 +78,32 @@ class Pacman:
         return frozenset(name for name in names if name not in missing)
 
     def owner(self, path: Path) -> str | None:
-        result = self._call([self.binary, "-Qo", "--", str(path)])
-        marker = " is owned by "
-        if marker not in result.stdout:
-            return None
-        return result.stdout.rsplit(marker, 1)[1].split()[0]
+        absolute = _absolute(path)
+        return self.owners([absolute]).get(absolute)
+
+    def owners(self, paths: Sequence[Path]) -> Mapping[Path, str]:
+        """Map each owned path to its package, in as few pacman calls as possible.
+
+        ``pacman -Qo`` prints ``<path> is owned by <package> <version>`` for the
+        paths it knows and an error on stderr for the rest, exiting 1. A non-zero
+        exit is therefore a normal answer, not a failure: stdout is parsed
+        regardless of the exit code, and stdout is the only source of truth for
+        what is owned.
+
+        Keys are absolute lexical paths so callers can look paths up without
+        worrying about ``..`` or a relative argument.
+        """
+        unique: dict[Path, None] = {}
+        for path in paths:
+            unique.setdefault(_absolute(path), None)
+        if not unique:
+            return {}
+
+        owned: dict[Path, str] = {}
+        for chunk in _chunks(list(unique), OWNERS_CHUNK):
+            result = self._call([self.binary, "-Qo", "--", *(str(path) for path in chunk)])
+            owned.update(_parse_owners(result.stdout))
+        return owned
 
     @staticmethod
     def _parse_resolve(stdout: str) -> tuple[tuple[str, ...], int]:
@@ -225,3 +251,25 @@ class Pacman:
         if result.returncode != 0:
             return ()
         return tuple(result.stdout.split())
+
+
+def _absolute(path: Path) -> Path:
+    return Path(os.path.abspath(os.fspath(path)))
+
+
+def _chunks(items: Sequence[Path], size: int) -> list[Sequence[Path]]:
+    return [items[index : index + size] for index in range(0, len(items), size)]
+
+
+def _parse_owners(stdout: str) -> dict[Path, str]:
+    marker = " is owned by "
+    owned: dict[Path, str] = {}
+    for line in stdout.splitlines():
+        path_text, found, rest = line.partition(marker)
+        if not found or not path_text.strip():
+            continue
+        fields = rest.split()
+        if not fields:
+            continue
+        owned[_absolute(Path(path_text.strip()))] = fields[0]
+    return owned

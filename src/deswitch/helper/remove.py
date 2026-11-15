@@ -13,7 +13,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from deswitch.core.pkg.arch import Pacman
-from deswitch.core.plan import PACKAGE_RE, PROFILE_RE
+from deswitch.core.validation import PACKAGE_RE, PROFILE_RE
 from deswitch.helper.events import Emitter, null_emitter
 from deswitch.helper.exec import Executor, SubprocessExecutor
 from deswitch.helper.journal import Journal

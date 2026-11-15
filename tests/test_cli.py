@@ -1,3 +1,5 @@
+import json
+import os
 from pathlib import Path
 
 import pytest
@@ -7,6 +9,14 @@ from deswitch.core.detect import System
 from deswitch.core.pkg.base import PackageManagerError
 from deswitch.helper.state import ProfileState, State
 from fakes import FakePacman
+
+DOLPHIN = "org.kde.dolphin.desktop"
+ARK = "org.kde.ark.desktop"
+FIREFOX = "firefox.desktop"
+
+
+def desktop_entry(name: str, extra: str = "") -> str:
+    return f"[Desktop Entry]\nType=Application\nName={name}\nExec=true\n{extra}"
 
 SYSTEM = System(
     os_id="endeavouros",
@@ -72,9 +82,134 @@ def test_unknown_profile_exits_1(capsys, system):
     assert "unknown profile" in capsys.readouterr().err
 
 
-def test_apps_sync_is_stubbed(capsys):
-    assert cli.main(["apps", "sync"]) == 2
-    assert "not implemented" in capsys.readouterr().err
+@pytest.fixture
+def app_tree(tmp_path, monkeypatch):
+    data = tmp_path / "share"
+    applications = data / "applications"
+    applications.mkdir(parents=True)
+    (applications / DOLPHIN).write_text(desktop_entry("Dolphin"))
+    (applications / ARK).write_text(desktop_entry("Ark", "OnlyShowIn=KDE;\n"))
+    (applications / FIREFOX).write_text(desktop_entry("Firefox"))
+
+    monkeypatch.setattr(cli.apps_mod, "xdg_data_dirs", lambda: (data,))
+    state = State()
+    state.put(
+        "kde",
+        ProfileState(tier="core", status="complete", added=("plasma-desktop",)),
+    )
+    monkeypatch.setattr(cli, "_state_for_apps", lambda: state)
+    monkeypatch.setattr(cli, "_pacman", lambda: FakePacman())
+    return data
+
+
+def data_home() -> Path:
+    return Path(os.environ["XDG_DATA_HOME"])
+
+
+def config_home() -> Path:
+    return Path(os.environ["XDG_CONFIG_HOME"])
+
+
+def test_apps_sync_writes_overrides_and_mime_defaults(app_tree, no_elevation, capsys):
+    assert cli.main(["apps", "sync"]) == 0
+    out = capsys.readouterr().out
+
+    assert no_elevation == []
+    assert "2 written" in out
+    assert "1 skipped" in out
+    written = data_home() / "applications" / DOLPHIN
+    assert "OnlyShowIn=KDE;" in written.read_text()
+    assert (config_home() / "kde-mimeapps.list").exists()
+    assert not (data_home() / "applications" / FIREFOX).exists()
+
+
+def test_apps_sync_is_idempotent(app_tree, capsys):
+    assert cli.main(["apps", "sync"]) == 0
+    capsys.readouterr()
+    assert cli.main(["apps", "sync"]) == 0
+    out = capsys.readouterr().out
+    assert "0 written" in out
+    assert "0 conflicts" in out
+
+
+def test_apps_sync_dry_run_writes_nothing(app_tree, capsys):
+    assert cli.main(["apps", "sync", "--dry-run"]) == 0
+    out = capsys.readouterr().out
+    assert "2 written" in out
+    assert "dry run" in out
+    assert not (data_home() / "applications" / DOLPHIN).exists()
+    assert not (config_home() / "kde-mimeapps.list").exists()
+
+
+def test_apps_sync_reports_a_conflict_and_exits_1(app_tree, capsys):
+    target = data_home() / "applications" / DOLPHIN
+    target.parent.mkdir(parents=True)
+    target.write_text("user file\n")
+
+    assert cli.main(["apps", "sync"]) == 1
+    captured = capsys.readouterr()
+    assert "1 conflicts" in captured.out
+    assert "not managed by deswitch" in captured.out
+    assert target.read_text() == "user file\n"
+
+
+def test_apps_sync_json_shape(app_tree, capsys):
+    assert cli.main(["apps", "sync", "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+
+    assert payload["dry_run"] is False
+    assert payload["counts"] == {"write": 2, "remove": 0, "skip": 1, "conflict": 0}
+    kinds = {change["kind"] for change in payload["changes"]}
+    assert kinds == {"override", "mime"}
+
+
+def test_apps_without_a_subcommand_is_a_usage_error(capsys):
+    assert cli.main(["apps"]) == 2
+    assert "specify" in capsys.readouterr().err
+
+
+def test_apps_sync_refuses_a_corrupt_manifest(app_tree, capsys):
+    manifest = Path(os.environ["XDG_STATE_HOME"]) / "deswitch" / "overrides.json"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text("{not json")
+
+    assert cli.main(["apps", "sync"]) == 1
+    assert "overrides.json" in capsys.readouterr().err
+    assert manifest.read_text() == "{not json"
+
+
+def test_apps_undo_refuses_a_corrupt_manifest(app_tree, capsys):
+    manifest = Path(os.environ["XDG_STATE_HOME"]) / "deswitch" / "overrides.json"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text("[]")
+
+    assert cli.main(["apps", "undo"]) == 1
+    assert "overrides.json" in capsys.readouterr().err
+
+
+def test_apps_undo_removes_written_files(app_tree, capsys):
+    assert cli.main(["apps", "sync"]) == 0
+    capsys.readouterr()
+
+    assert cli.main(["apps", "undo"]) == 0
+    out = capsys.readouterr().out
+    assert "2 removed" in out
+    assert not (data_home() / "applications" / DOLPHIN).exists()
+    assert not (config_home() / "kde-mimeapps.list").exists()
+
+
+def test_apps_undo_refuses_an_edited_target_without_force(app_tree, capsys):
+    assert cli.main(["apps", "sync"]) == 0
+    target = data_home() / "applications" / DOLPHIN
+    target.write_text("edited\n")
+    capsys.readouterr()
+
+    assert cli.main(["apps", "undo"]) == 1
+    assert "1 conflicts" in capsys.readouterr().out
+    assert target.read_text() == "edited\n"
+
+    assert cli.main(["apps", "undo", "--force"]) == 0
+    assert not target.exists()
 
 
 def test_plan_defaults_to_recommended(system, monkeypatch, capsys):

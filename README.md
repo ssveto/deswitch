@@ -6,11 +6,13 @@ machine and without one user account per desktop.
 ```console
 $ deswitch detect          # what does deswitch see here?
 $ deswitch plan kde        # resolve packages, print sizes, change nothing
+$ deswitch apps sync       # write OnlyShowIn overrides + MIME defaults (no root)
+$ deswitch apps undo       # remove exactly what sync wrote
 $ deswitch probe           # which launchers actually honour OnlyShowIn?
 ```
 
-Status: install and undo work; the GUI and app-visibility sync do not.
-`detect`, `plan`, `install`, `remove`, `status` and `probe` are implemented.
+Status: `detect`, `plan`, `install`, `remove`, `status`, `probe`, `apps sync`
+and `apps undo` are implemented. The GUI and packaging are stubs.
 
 ## Layout
 

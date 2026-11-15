@@ -111,7 +111,7 @@ Two stores, deliberately separate:
 |---|---|---|
 | `/var/lib/deswitch/state.json` | root, mode 0644 | installed profiles, exact package lists, status |
 | `/var/log/deswitch/<utc>-<name>.log` | root, mode 0640, last 20 kept | every event plus raw tool output |
-| `~/.local/state/deswitch/overrides.json` | user | app-visibility overrides (not implemented yet) |
+| `~/.local/state/deswitch/overrides.json` | user | app-visibility overrides and per-desktop MIME files |
 
 ```json
 {
@@ -180,6 +180,10 @@ Exit codes: `0` ok, `1` failed, `2` bad request, `3` locked, `4` snapshot failed
 - `pytest -m integration` runs read-only checks against the real pacman sync
   database (every profile/tier resolves, and a full KDE plan does not pull a
   foreign display manager). These are deselected by default.
+- `apps sync`/`apps undo` are tested against `tmp_path` XDG trees with a fake
+  pacman owner map: every manifest rule (source changed, deleted, gained a
+  directive, unmanaged target, dry run, hash mismatch) has a test, and no test
+  writes into the real home.
 
 ## Roadmap
 
@@ -187,6 +191,6 @@ Exit codes: `0` ok, `1` failed, `2` bad request, `3` locked, `4` snapshot failed
 2. ✅ helper: snapshot, pacman, DM enablement, state, lock, `install`, `remove`, `status`
 3. host verification: A1 (no-op install) and A5 (killed mid-transaction)
 4. VM harness: A2–A4 (session appears, login, package baseline restored)
-5. `apps sync`: override writer + manifest + `apps undo`
+5. ✅ sync: `apps sync` / `apps undo` — `OnlyShowIn` overrides + `<desktop>-mimeapps.list`
 6. GUI: plan view → confirm → QProcess progress → verify
 7. PKGBUILD: `/usr/bin/deswitch`, root-owned helper, polkit action, `.desktop` entry

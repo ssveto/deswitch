@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import subprocess
 from collections.abc import Sequence
+from pathlib import Path
 
 from deswitch.core.pkg.base import Resolved
 
@@ -43,6 +44,7 @@ class FakePacman:
         orphans: Sequence[str] = (),
         available: bool = True,
         groups: dict[str, Sequence[str]] | None = None,
+        owners: dict[Path, str] | None = None,
     ) -> None:
         self._installed = set(installed)
         self._resolved = tuple(resolved)
@@ -51,6 +53,7 @@ class FakePacman:
         self._orphans = tuple(orphans)
         self._available = available
         self._groups = {name: tuple(members) for name, members in (groups or {}).items()}
+        self._owners = dict(owners or {})
         self.resolve_calls: list[tuple[str, ...]] = []
 
     def is_available(self) -> bool:
@@ -60,7 +63,14 @@ class FakePacman:
         return frozenset(name for name in packages if name in self._installed)
 
     def owner(self, path) -> str | None:
-        return None
+        return self.owners([Path(path)]).get(Path(path))
+
+    def owners(self, paths: Sequence[Path]) -> dict[Path, str]:
+        return {
+            Path(path): self._owners[Path(path)]
+            for path in paths
+            if Path(path) in self._owners
+        }
 
     def resolve(self, packages: Sequence[str]) -> Resolved:
         self.resolve_calls.append(tuple(packages))

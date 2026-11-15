@@ -1,27 +1,30 @@
 # Next steps
 
-Handoff for a fresh session. Baseline: 2026-11-15, after the harness/P0 batch
-and the group-expansion/display-manager work.
+Handoff for a fresh session. Baseline: 2026-11-15, after milestone 1
+(`apps sync`/`apps undo`/MIME), milestone 2 (`detect` hardening) and milestone 3
+(profile/state validation).
 
 ## Baseline
 
 ```console
 $ cd /ssd/GitHub/deswitch
-$ .venv/bin/pytest -q                    # 169 unit tests, no pacman/network
+$ .venv/bin/pytest -q                    # 330 unit tests, no pacman/network
 $ .venv/bin/pytest -q -m integration     # 3 read-only checks against real pacman
 $ .venv/bin/ruff check .                 # clean
 $ .venv/bin/deswitch plan kde --tier core
+$ .venv/bin/deswitch apps sync --dry-run # 0 changes on a host with no state.json
 ```
 
-All files are currently untracked in git (the initial commit predates this work).
-Commit or stash the baseline before branching.
+Two commits exist: `daf6a84` (skeleton) and `3a64303` (pre-milestone baseline).
+The milestone 1–3 work is uncommitted at the time of writing — commit it before
+branching.
 
 Current state:
 
-- Implemented: `detect`, `plan`, `probe`, `install`, `remove`, `status`, the
-  privileged helper (`apply`/`remove`), state/journal/lock, plan-time group
-  expansion, display-manager policy.
-- Stubbed: `apps sync` / `apps undo`, the GUI, packaging.
+- Implemented: `detect`, `plan`, `probe`, `install`, `remove`, `status`,
+  `apps sync`, `apps undo`, the privileged helper (`apply`/`remove`),
+  state/journal/lock, plan-time group expansion, display-manager policy.
+- Stubbed: the GUI, packaging.
 - Tests: `tests/conftest.py` isolates `HOME`/XDG, blocks real subprocesses and
   network by default, and gates host checks behind `integration`/`network`.
 
@@ -32,235 +35,98 @@ Current state:
    directive, remove our override and report. Never emit both directives.
 2. **Display manager:** keep an active DM; enable an installed-but-disabled one;
    install SDDM only when none exists and the profile is a full desktop;
-   compositors stay at a TTY unless `--no-dm` is not passed and a DM is already
-   installed. Never replace an active DM. Group members are expanded and foreign
-   DM packages are removed before `pacman -Sp`.
+   compositors stay at a TTY unless a DM is already installed. Never replace an
+   active DM. Group members are expanded and foreign DM packages are removed
+   before `pacman -Sp`.
 3. **Tests:** unit tests by default; `integration`/`network` are opt-in.
 4. **One user, multiple sessions.** No user creation in this milestone. All
    visibility/MIME writes happen as the user; only the helper touches root-owned
    paths.
+5. **Manifest is the only authority for deletion.** `apps undo` deletes a file
+   only if the recorded hash still matches; `--force` is the explicit override.
 
-## Milestone 1 — `apps sync` and per-desktop MIME (highest priority)
+## Landed in this session
 
-This is the remaining user-visible feature. The design is already in
-`docs/app-visibility.md`; implement it, then fill in the probe findings.
+### App visibility (`core/apps.py`, `core/overrides.py`, `cli.py`)
 
-### 1.1 Batch package ownership
+- `Pacman.owners(paths)` batches `pacman -Qo` in chunks of 256, parses stdout
+  regardless of exit code, normalises keys to absolute lexical paths.
+  `owner()` is a one-path wrapper.
+- `xdg_data_dirs()` reads `XDG_DATA_DIRS` (default `/usr/local/share:/usr/share`),
+  ignores relative entries, never includes `XDG_DATA_HOME` itself, and appends
+  existing Flatpak export dirs.
+- `build_index()` flattens nested IDs, first data dir wins, keeps symlinked
+  entries, skips broken links.
+- `ownership_map()`: curated `owns` wins; package ownership from state
+  (`added` + `previously_present`) otherwise; Categories only corroborate;
+  `installed=None` (unreadable state) degrades to curated rules; multiple owners
+  produce a sorted token union.
+- `decide_visibility()` implements the truth table, including duplicate and
+  localised directives.
+- `sync_overrides()`/`sync_mime()` write atomically, keep a hashed manifest,
+  refuse unmanaged or edited targets, handle source update/delete/directive
+  gain, prune stale records, run `update-desktop-database` once, and support
+  `--dry-run`.
+- `undo()` removes only manifest-owned files with matching hashes, guards against
+  path traversal and never touches the global `~/.config/mimeapps.list`.
+- CLI: `apps sync [--dry-run] [--json]`, `apps undo [--force]`; conflicts exit 1,
+  `apps` with no subcommand is a usage error, no pkexec.
 
-Files: `src/deswitch/core/pkg/base.py`, `src/deswitch/core/pkg/arch.py`,
-`tests/test_arch.py`.
+### Detect hardening (`core/detect.py`)
 
-- Add `owners(paths) -> Mapping[Path, str]` to the `PackageManager` Protocol.
-- Implement it with one `pacman -Qo path...` call per chunk (200–500 paths).
-  pacman prints owned lines on stdout and unowned errors on stderr with rc 1;
-  parse stdout regardless of rc. Keep `LC_ALL=C`.
-- Keep `owner(path)` as a thin wrapper over `owners([path])`.
-- Tests: mixed owned/unowned, rc 1 with valid stdout, chunking, path with
-  spaces, locale env, no `-Qo` call for an empty list.
+- `session_dirs()` merges `XDG_DATA_DIRS` with the fixed prefixes; sessions
+  without `DesktopNames` fall back to the filename stem and are listed in
+  `System.unidentified_sessions`.
+- `_display_manager()` returns `(name, broken)` and distinguishes absent, broken
+  symlink, regular unit (`ExecStart=`) and resolved unit.
+- `polkit_agent` detection checks PATH, `/usr/lib`, `/usr/libexec` and autostart
+  entries.
+- `current_desktop` falls back through `XDG_SESSION_DESKTOP` and
+  `DESKTOP_SESSION`; `PermissionError` is handled like any unreadable file.
+- `Plan.warnings` is additive JSON: compositor profile with no detected and no
+  profile-provided polkit agent; broken `display-manager.service`.
 
-### 1.2 Desktop-entry source index
+### Validation (`core/validation.py`)
 
-New file: `src/deswitch/core/apps.py`.
+- Shared regexes moved out of `plan.py` (`plan` and `helper/remove` import them
+  from `validation`).
+- `profiles.parse` validates ID, token, session paths, DM names, `apps.owns`,
+  `apps.defaults`, package names and cumulative-tier duplicates.
+- `State.read` validates profile keys, tiers and package names, naming the file
+  and profile in the error; `ProfileState` also validates on direct
+  construction.
 
-- `xdg_data_dirs()`: parse `XDG_DATA_DIRS`, default
-  `/usr/local/share:/usr/share`; include Flatpak export dirs only when they
-  exist; never use `$XDG_DATA_HOME` as a source (that is the target).
-- `build_index(data_dirs) -> dict[str, Path]`: scan `applications/**/*.desktop`,
-  compute IDs with `desktop_id`, first data dir wins.
-- `find_source(desktop_id, index)`.
-- Tests: nested `applications/sub/foo.desktop` → `sub-foo.desktop`, duplicate
-  IDs, symlinked entries, symlinked data dirs, Flatpak export path, missing dirs.
+### Not verified on the development host
 
-### 1.3 Ownership map
+- `apps sync` against real KDE/GNOME packages. This host has no
+  `/var/lib/deswitch/state.json` and no Plasma/GNOME packages, so the dry-run is
+  an empty no-op. A read-only ownership probe indexed 62 entries and found no
+  KDE/GNOME owner, as expected.
+- Launcher rows in `docs/app-visibility.md` are marked **not measured**, not
+  "expected". They need a real Plasma/GNOME login plus `deswitch probe`.
 
-In `core/apps.py`:
+## Remaining work
 
-- Curated `profile.apps.owns` IDs are authoritative.
-- Package ownership: use `Pacman.owners()` once, then map each package to the
-  installed profiles whose state entry has it in `added` **or**
-  `previously_present`. Read `/var/lib/deswitch/state.json` (world-readable).
-- Categories (`KDE`/`GNOME`) are corroboration only, never the sole owner.
-- A desktop ID owned by multiple profiles gets the union of tokens, sorted.
-- Tests: curated wins, package fallback, shared ID, unowned left alone, profile
-  not in state ignored, state unreadable degrades to curated only.
-
-### 1.4 Visibility decision
-
-Pure function in `core/apps.py`:
-
-```python
-Visibility(action: "write" | "skip" | "conflict", tokens: tuple[str, ...], reason: str)
-```
-
-Truth table:
-
-| Source state | Action |
-|---|---|
-| `Hidden=true` / `NoDisplay=true` | skip/report (already invisible) |
-| no `OnlyShowIn`, no `NotShowIn`, owner exists | write `OnlyShowIn=<tokens>;` |
-| `OnlyShowIn` present | skip/report; conflict if it excludes an owner |
-| `NotShowIn` present | skip/report; conflict if it excludes an owner |
-| both present | skip/report |
-| no owner | skip |
-
-Tests: every row, multiple owners, case-sensitive tokens, duplicate directives
-(treat as packager-controlled).
-
-### 1.5 Override writer and manifest
-
-- Target: `$XDG_DATA_HOME/applications/<desktop_id>` (flat filename; the ID is
-  already flattened).
-- Copy the source bytes, add/replace `OnlyShowIn` only in `[Desktop Entry]`,
-  write atomically with mode 0644.
-- Manifest: `$XDG_STATE_HOME/deswitch/overrides.json`, mode 0644, atomic write.
-
-```json
-{
-  "version": 1,
-  "overrides": {
-    "org.kde.dolphin.desktop": {
-      "source": "/usr/share/applications/org.kde.dolphin.desktop",
-      "source_sha256": "…",
-      "target": "/home/u/.local/share/applications/org.kde.dolphin.desktop",
-      "target_sha256": "…",
-      "tokens": ["KDE"],
-      "written_at": "2026-11-15T20:00:00Z"
-    }
-  }
-}
-```
-
-Sync rules:
-
-- Source missing → delete our target if its hash matches, drop manifest entry.
-- Source hash changed → rewrite from the new source, updating the hash.
-- Source gained `OnlyShowIn`/`NotShowIn` → delete our target, report.
-- Target exists but is not in the manifest → conflict; never overwrite a user file.
-- Manifest corrupt/unreadable → refuse to write, print the path.
-- `--dry-run` prints planned writes/deletes/conflicts and changes nothing.
-- Run `update-desktop-database` once at the end; report if the binary is missing.
-
-Tests: first sync, idempotent second sync, source update, source deletion, source
-gains `NotShowIn`, unmanaged user target, corrupt manifest, dry-run, atomic
-failure leaves no partial file, symlinked target replaced not followed.
-
-### 1.6 `apps undo`
-
-- Delete only manifest-owned targets whose current hash matches `target_sha256`.
-- If a target was edited by the user, refuse unless `--force`.
-- Remove manifest entries; refresh the database once.
-- Tests: clean undo, modified target refusal, `--force`, missing target already
-  gone, manifest pruning.
-
-### 1.7 Per-desktop MIME defaults
-
-- For each installed profile with `apps.defaults`, write
-  `$XDG_CONFIG_HOME/<token.lower()>-mimeapps.list`:
-
-```ini
-[Default Applications]
-inode/directory=org.kde.dolphin.desktop
-text/plain=org.kde.kate.desktop
-```
-
-- Only `[Default Applications]`; never `[Added Associations]`.
-- Never touch `~/.config/mimeapps.list`.
-- Write atomically, mode 0644.
-- Manifest the file and hash. If it exists unmanaged, report a conflict instead
-  of clobbering; v1 does not merge unmanaged files.
-- Tests: exact content, profile without defaults produces no file, user file
-  untouched, unmanaged conflict, atomic/mode, re-run idempotent.
-- Document the limitation: per-desktop files can only set defaults, not remove
-  global associations.
-
-### 1.8 CLI
-
-Files: `src/deswitch/cli.py`, `tests/test_cli.py`.
-
-- `deswitch apps sync [--dry-run] [--json]`
-- `deswitch apps undo [--force]`
-- Exit codes: 0 ok, 1 conflicts/errors, 2 usage.
-- Output: counts of written/removed/skipped/conflicts; conflict reasons include
-  the source path.
-- The command is unprivileged and never invokes pkexec.
-- Tests: fake index/state/pacman, dry-run no writes, conflict exit code, JSON
-  shape, `apps` with no subcommand stays usage error.
-
-### 1.9 Acceptance
-
-- `deswitch apps sync --dry-run` on a real Arch system lists expected overrides.
-- `deswitch apps sync` writes only `$XDG_DATA_HOME/applications/*.desktop` and
-  `$XDG_CONFIG_HOME/*-mimeapps.list`; no root, no `/usr` writes.
-- A second run is a no-op.
-- `deswitch apps undo` returns the user tree to its pre-sync state.
-- Probe table in `docs/app-visibility.md` updated with actual findings.
-
-## Milestone 2 — `detect` hardening
-
-Files: `src/deswitch/core/detect.py`, `tests/test_detect.py`.
-
-- Session dirs from `XDG_DATA_DIRS` plus `/usr/local/share` and `/usr/share`.
-  Keep a `session_dirs()` function so tests can inject paths.
-- Session files without `DesktopNames`: fall back to the filename stem and keep
-  an `unidentified_sessions` list rather than silently dropping them.
-- `_display_manager`: distinguish absent, broken symlink, regular file, and
-  resolved unit. Add `display_manager_broken: bool = False` to `System`.
-- Detect a polkit agent (`polkit-gnome-authentication-agent-1`,
-  `polkit-kde-authentication-agent-1`, `hyprpolkitagent`, `lxpolkit`, autostart
-  entries). Add `polkit_agent: str | None = None`.
-- `current_desktop` fallback: `XDG_CURRENT_DESKTOP` → `XDG_SESSION_DESKTOP` →
-  `DESKTOP_SESSION`.
-- Catch `PermissionError` as well as `UnicodeDecodeError` per session file.
-- Plan warning: compositor session + no polkit agent + profile does not provide
-  one. Add `Plan.warnings` only if the JSON change is additive and tested.
-- Tests: XDG-only session, unnamed session, broken/regular DM link, polkit
-  present/absent, fallback desktop var, malformed file ignored.
-
-## Milestone 3 — Profile data validation and state hardening
-
-Files: `src/deswitch/core/profiles.py`, `src/deswitch/core/validation.py` (new),
-`src/deswitch/helper/state.py`, tests.
-
-- Move shared regexes out of `plan.py` into `core/validation.py` to avoid
-  `profiles → plan` cycles: `PROFILE_RE`, `PACKAGE_RE`, `UNIT_NAME_RE`,
-  `DESKTOP_TOKEN_RE`.
-- Validate every bundled profile:
-  - `id` matches `PROFILE_RE`, `name` non-empty.
-  - `desktop_token` matches `DESKTOP_TOKEN_RE` (`^[A-Za-z0-9][A-Za-z0-9._-]*$`).
-  - `session_files` absolute and end with `.desktop`.
-  - `display_managers` entries match `^[a-z0-9][a-z0-9-]*$`.
-  - `apps.owns`: ends `.desktop`, no `/`, unique.
-  - `apps.defaults`: key contains `/`, value ends `.desktop`, no newline, unique.
-  - Tier package names match `PACKAGE_RE`; cumulative tiers have no duplicates.
-- `State.read`: validate profile keys with `PROFILE_RE`, tier in `TIERS`, every
-  package in `added`/`previously_present` with `PACKAGE_RE`; keep the existing
-  status check.
-- Tests: malformed TOML (already), duplicate ID, invalid token, relative session
-  path, bad default, bad package name, corrupt state package/tier/key. A data
-  test should walk all bundled profiles.
-- Acceptance: a typo fails at load/status with a clear message, not at write time
-  or inside the helper.
-
-## Milestone 4 — GUI
+### Milestone 4 — GUI
 
 Files: `src/deswitch/gui/__main__.py`, new GUI modules, tests.
 
-- Keep `core` and `helper` Qt-free; a static AST test already should assert this
-  (add if missing).
+- Keep `core` and `helper` Qt-free; add the static AST test if it is still
+  missing.
 - Extract a pure event parser from `cli._render`; test JSON-lines, malformed
-  lines, and unknown events without Qt.
+  lines and unknown events without Qt.
 - Plan view: profile/tier, package count/size, snapshot, DM action/excluded,
-  warnings.
-- Confirm: checkbox for snapshot (if available), `--no-dm` equivalent, cancel.
+  warnings, and an `apps sync` entry point.
+- Confirm: snapshot checkbox (if available), `--no-dm` equivalent, cancel.
 - Apply: `QProcess` running `pkexec deswitch-helper apply`, plan on stdin, read
-  stdout JSON lines incrementally; map `phase`/`pkg`/`error`/`done` to a progress
-  state machine. Never call core synchronously on the UI thread.
+  stdout JSON lines incrementally; map `phase`/`pkg`/`error`/`done` to a
+  progress state machine. Never call core synchronously on the UI thread.
 - Remove view: candidates/shared/orphans from state, confirmation, QProcess.
 - Tests: parser and state machine pure tests; optional `pytest-qt` for widgets.
 - Acceptance: no freeze during a fake long-running helper; cancel/close behavior
   does not leave a root process orphaned (document if not supported yet).
 
-## Milestone 5 — Packaging and host verification
+### Milestone 5 — Packaging and host verification
 
 - PKGBUILD: `/usr/bin/deswitch`, root-owned helper, polkit action for
   `pkexec deswitch-helper`, desktop entry, `python` dependency, optional PySide6.
@@ -270,6 +136,10 @@ Files: `src/deswitch/gui/__main__.py`, new GUI modules, tests.
   - A5: kill the helper mid-pacman; state remains `in_progress`, log exists.
   - A2–A4 in a VM: session appears, login works, removal restores the package
     baseline.
+- After installing KDE/GNOME in a VM, run `deswitch apps sync --dry-run`, then
+  `sync`, then verify a second run is a no-op and `apps undo` restores the tree.
+- Measure the probe table from inside Plasma and GNOME; replace every
+  **not measured** cell with an observation.
 - CI: ruff + unit on every push; integration job on Arch only.
 
 ## Known traps / invariants
@@ -277,37 +147,48 @@ Files: `src/deswitch/gui/__main__.py`, new GUI modules, tests.
 - `pacman --ignore` does **not** filter group members. `--assume-installed` does
   not either. Expand groups and build an explicit list.
 - pacman is localized. Force `LC_ALL=C`/`LANG=C` whenever parsing output.
+- `pacman -Qo` exits 1 when *some* paths are unowned; that is normal. Parse
+  stdout, never treat the exit code as failure.
 - `Path.read_text()` translates CRLF. Use `read_bytes().decode("utf-8")` for
   desktop entries.
 - `Entry.set` collapses duplicate keys; never leave two `OnlyShowIn` lines.
+  Duplicate packager directives are a skip, not something to normalise.
 - All user-file writes go through `core.fs.atomic_write_text` (temp + fsync +
   `os.replace`, mode 0644); it replaces symlinks rather than following them.
+- A managed target whose hash changed is a conflict. Never silently rewrite a
+  user-edited override; `apps undo --force` is the escape hatch.
 - `Plan.is_noop` must stay false when a DM still needs enabling.
+- `Plan.warnings` is additive JSON; older plans without it load as `()`.
 - `removal_candidates` protects another profile's `added` **and**
   `previously_present`; do not remove a package another profile relies on.
 - Do not write `~/.config/mimeapps.list`; only `<desktop>-mimeapps.list`.
+  `undo` refuses a manifest record for the global file.
 - `apps sync` is unprivileged; the helper is only for install/remove.
-- `update-desktop-database` once per sync, and never on the GUI thread.
+- `update-desktop-database` once per sync/undo, and never on the GUI thread.
+- A corrupt manifest is refused with its path; never "repair" it by overwriting.
+- Invalid profile/state data must fail at load/status, never at write time or
+  inside the root helper.
 - All tests must keep `HOME`/XDG in `tmp_path` and use `FakeRunner`/fakes;
   `integration` is the only exception and must be read-only.
 
 ## Fresh-session checklist
 
-1. `cd /ssd/GitHub/deswitch && git status --short` — confirm nothing unexpected.
-2. Commit/stash the current baseline; everything is untracked.
-3. `.venv/bin/pytest -q && .venv/bin/pytest -q -m integration && .venv/bin/ruff check .`
-4. Read `docs/architecture.md`, `docs/app-visibility.md`, this file, and
+1. `cd /ssd/GitHub/deswitch && git status --short` — commit any uncommitted
+   milestone work before branching.
+2. `.venv/bin/pytest -q && .venv/bin/pytest -q -m integration && .venv/bin/ruff check .`
+3. Read `docs/architecture.md`, `docs/app-visibility.md`, this file, and
    `tests/conftest.py`.
-5. Pick milestone 1 unless a regression surfaced. Start with `Pacman.owners()`
-   and the desktop index, because both are prerequisites for the sync writer.
-6. After each sub-task: run the narrow test file, then the full suite and ruff.
-7. Do not run real `install`/`remove` on the host without a snapshot/VM.
+4. Pick milestone 4 (GUI) unless a regression surfaced.
+5. After each sub-task: run the narrow test file, then the full suite and ruff.
+6. Do not run real `install`/`remove` on the host without a snapshot/VM.
 
 ## Definition of done for the next session
 
-- `apps sync`/`apps undo` and MIME files implemented with tests.
-- `detect` no longer crashes on malformed or XDG-only session data; polkit and
-  broken-DM states are reported.
-- Invalid profile/state data fails early with clear errors.
+- GUI plan/confirm/apply/remove flow implemented with a pure, tested event parser
+  and progress state machine.
+- Package builds and installs the CLI, helper, polkit action and desktop entry.
+- A2–A4 verified in a VM; A1/A5 re-checked on a real host.
+- `apps sync` exercised against a real KDE + GNOME install: second run no-op,
+  `apps undo` restores the tree.
+- Launcher probe table contains observations, not expectations.
 - Full unit suite + integration checks + ruff green.
-- `docs/app-visibility.md` reflects measured probe results, not expectations.

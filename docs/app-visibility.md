@@ -31,8 +31,9 @@ No login hook, no per-session files, no re-run after login.
 
 ### How the override is written
 
-The desktop file ID is the path relative to a data dir, minus `applications/`,
-with `/` replaced by `-`. `$XDG_DATA_HOME` (`~/.local/share`) precedes
+Implemented in `deswitch apps sync` (`core/apps.py`, `core/overrides.py`). The
+desktop file ID is the path relative to a data dir, minus `applications/`, with
+`/` replaced by `-`. `$XDG_DATA_HOME` (`~/.local/share`) precedes
 `$XDG_DATA_DIRS`, and the desktop entry spec says: *"If multiple files have the
 same desktop file ID, the first one in the `$XDG_DATA_DIRS` precedence order is
 used."* There is **no merging** — the user copy replaces the system copy
@@ -66,15 +67,27 @@ Consequences to keep in mind:
 In priority order:
 
 1. **Profile `apps.owns`** — the curated headline apps per profile.
-2. **Package ownership** — `pacman -Qo <file>`; if the owning package is in that
-   profile's install manifest, the entry is tagged with that profile's token.
-   Catches entries nobody enumerated.
+2. **Package ownership** — `pacman -Qo <file>`, batched through
+   `Pacman.owners()`; if the owning package is in that profile's state entry
+   (`added` or `previously_present`), the entry is tagged with that profile's
+   token. Catches entries nobody enumerated. Profiles absent from
+   `/var/lib/deswitch/state.json` never own anything.
 3. **Categories heuristic** — `Categories=` containing `KDE` or `GNOME`.
-   Corroboration only: not every entry carries these, and some carry both.
+   Corroboration only: it can widen an ownership established by 1 or 2, never
+   create one.
+
+If the root state is unreadable, ownership degrades to the curated rules for
+every bundled profile and package ownership is skipped. `apps sync` says so on
+stderr; it does not guess.
 
 No match → untouched. That is the desired result for Firefox, kitty, GIMP, and
 for a compositor profile which owns no entries at all (`hyprland.toml`,
 `niri.toml` both have `owns = []`).
+
+A packager directive always wins. deswitch writes an override only when the
+source has neither `OnlyShowIn` nor `NotShowIn`; an existing directive is
+reported (and a directive that excludes the owner is a conflict). Duplicate
+directives are treated as packager-controlled and skipped.
 
 Note that hiding is *menu-only*: `OnlyShowIn` does not remove a MIME handler.
 That is mechanism 2's job.
@@ -91,8 +104,8 @@ component of `$XDG_CURRENT_DESKTOP`:
 | 2 | `~/.config/mimeapps.list` |
 | 3 | `/etc/xdg/...` |
 
-deswitch writes files 1 — one per profile — containing `[Default Applications]`
-only, for example:
+deswitch writes files 1 — one per installed profile with `apps.defaults`,
+containing `[Default Applications]` only, for example:
 
 ```ini
 [Default Applications]
@@ -103,7 +116,9 @@ text/plain=org.kde.kate.desktop
 and never touches `~/.config/mimeapps.list`, which belongs to the user.
 
 Limit from the spec: desktop-specific files can only *set defaults*; they cannot
-add or remove associations.
+add or remove associations. A file that already exists and is not in the
+deswitch manifest is reported as a conflict and left alone; v1 does not merge
+unmanaged files.
 
 ## Launcher compatibility
 
@@ -112,13 +127,18 @@ is deliberately honest — see the probe below.
 
 | Session | Surface | Status |
 |---|---|---|
-| Plasma | Kickoff / Kicker menu, Application Dashboard | expected: `KServiceGroup` checks `XDG_CURRENT_DESKTOP` — **unverified** |
-| Plasma | KRunner (Super → type) | **unknown**, separate code path (`KApplicationTrader`) — most likely to ignore it |
-| GNOME | App grid ("Show Applications") | expected: `GMenuTree` filters on `XDG_CURRENT_DESKTOP` — **unverified** |
-| GNOME | Super-key search | expected: same app system as the grid — **unverified** |
+| Plasma | Kickoff / Kicker menu, Application Dashboard | **not measured** — expected to check `XDG_CURRENT_DESKTOP` (`KServiceGroup`) |
+| Plasma | KRunner (Super → type) | **not measured** — separate code path (`KApplicationTrader`) |
+| GNOME | App grid ("Show Applications") | **not measured** — expected to use `GMenuTree` |
+| GNOME | Super-key search | **not measured** |
 | Hyprland/niri | fuzzel | works only with `filter-desktop=yes` (default `no`, verified in `man 5 fuzzel.ini`) |
-| Hyprland/niri | wofi / rofi | unknown |
+| Hyprland/niri | wofi / rofi | **not measured** |
 | Hyprland/niri | waybar custom menus | depends on the module; `wlr/workspaces`-style menus usually bypass it |
+
+The 2026-11-15 development host has neither Plasma nor a GNOME session, so the
+launcher rows remain unmeasured. Run `deswitch probe`, log into each session, and
+replace each **not measured** cell with the observed result. Do not promote an
+expectation to a measurement.
 
 Nested sessions: Hyprland does not overwrite an already-set
 `XDG_CURRENT_DESKTOP`, so launching Hyprland from inside Plasma keeps `KDE` and
@@ -156,14 +176,65 @@ In order of preference:
 4. **Global `NoDisplay=true`** — hides an app from *every* session, including the
    one that owns it. Opt-in per app, never a default.
 
+## Sync rules
+
+`deswitch apps sync` is unprivileged and never invokes `pkexec`. It is safe to
+re-run after a package update:
+
+| Situation | Action |
+|---|---|
+| no manifest entry, no target | write the override, record both hashes |
+| unchanged source and target | nothing (second run is a no-op) |
+| source changed | rewrite from the new source |
+| source disappeared | delete our target if its hash matches; drop the record |
+| source gained `OnlyShowIn`/`NotShowIn` | delete our stale override; report |
+| target exists but is not in the manifest | conflict; never overwrite a user file |
+| managed target was edited by hand | conflict; `apps undo --force` is the way out |
+| `--dry-run` | print the same plan, write nothing |
+
+At the end it runs `update-desktop-database` once for the applications dir and
+reports if the binary is missing.
+
+## Manifest
+
+```json
+{
+  "version": 1,
+  "overrides": {
+    "org.kde.dolphin.desktop": {
+      "source": "/usr/share/applications/org.kde.dolphin.desktop",
+      "source_sha256": "…",
+      "target": "/home/u/.local/share/applications/org.kde.dolphin.desktop",
+      "target_sha256": "…",
+      "tokens": ["KDE"],
+      "written_at": "2026-11-15T20:00:00Z"
+    }
+  },
+  "mimeapps": {
+    "kde-mimeapps.list": {
+      "path": "/home/u/.config/kde-mimeapps.list",
+      "sha256": "…",
+      "profile": "kde",
+      "written_at": "2026-11-15T20:00:00Z"
+    }
+  }
+}
+```
+
+`mimeapps` is additive; the `overrides` section is exactly what older versions
+wrote. A corrupt or unreadable manifest is refused with its path, never replaced.
+
 ## Reverting
 
 `~/.local/state/deswitch/overrides.json` records every file written, the system
 file it shadows, and a hash of the shadowed original.
 
 ```
-deswitch apps undo     # delete exactly those files, refresh the mimeinfo cache
+deswitch apps undo           # delete exactly those files, refresh the mimeinfo cache
+deswitch apps undo --force   # also delete files edited since deswitch wrote them
 ```
 
 Deleting the manifest by hand is also safe: the files are ordinary
-`~/.local/share/applications/*.desktop` entries and can be removed individually.
+`~/.local/share/applications/*.desktop` entries and `~/.config/*-mimeapps.list`
+files and can be removed individually. `apps undo` only deletes files whose
+recorded hash still matches, so a user-edited override is never lost silently.

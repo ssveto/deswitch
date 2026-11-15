@@ -13,6 +13,13 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from importlib import resources
 
+from deswitch.core.validation import (
+    ValidationError,
+    validate_apps,
+    validate_packages,
+    validate_profile_fields,
+)
+
 TIERS = ("core", "recommended", "full")
 DEFAULT_TIER = "recommended"
 
@@ -81,6 +88,10 @@ def parse(raw: Mapping[str, object], source: str = "<memory>") -> Profile:
         if not names:
             raise ProfileError(f"{source}: packages.{tier} must not be empty")
         packages[tier] = names
+    try:
+        validate_packages(packages, source=source)
+    except ValidationError as exc:
+        raise ProfileError(str(exc)) from exc
 
     apps_raw = raw.get("apps") or {}
     if not isinstance(apps_raw, Mapping):
@@ -89,19 +100,41 @@ def parse(raw: Mapping[str, object], source: str = "<memory>") -> Profile:
     if not isinstance(defaults_raw, Mapping):
         raise ProfileError(f"{source}: [apps.defaults] must be a table")
 
+    profile_id = required("id")
+    profile_name = required("name")
+    desktop_token = required("desktop_token")
+    session_files = _as_tuple(
+        profile_raw.get("session_files"), source, "profile.session_files"
+    )
+    display_managers = _as_tuple(
+        profile_raw.get("display_managers"), source, "profile.display_managers"
+    )
+    owns = _as_tuple(apps_raw.get("owns"), source, "apps.owns")
+    defaults = {str(key): str(value) for key, value in defaults_raw.items()}
+    try:
+        validate_profile_fields(
+            profile_id=profile_id,
+            name=profile_name,
+            desktop_token=desktop_token,
+            session_files=session_files,
+            display_managers=display_managers,
+            source=source,
+        )
+        validate_apps(owns, defaults, source=source)
+    except ValidationError as exc:
+        raise ProfileError(str(exc)) from exc
+
     return Profile(
-        id=required("id"),
-        name=required("name"),
-        desktop_token=required("desktop_token"),
-        session_files=_as_tuple(profile_raw.get("session_files"), source, "profile.session_files"),
-        display_managers=_as_tuple(
-            profile_raw.get("display_managers"), source, "profile.display_managers"
-        ),
+        id=profile_id,
+        name=profile_name,
+        desktop_token=desktop_token,
+        session_files=session_files,
+        display_managers=display_managers,
         packages=packages,
         apps=AppRules(
-            owns=_as_tuple(apps_raw.get("owns"), source, "apps.owns"),
+            owns=owns,
             categories=_as_tuple(apps_raw.get("categories"), source, "apps.categories"),
-            defaults={str(k): str(v) for k, v in defaults_raw.items()},
+            defaults=defaults,
         ),
     )
 
