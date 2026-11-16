@@ -8,8 +8,11 @@ symlink or a session without ``DesktopNames`` must be *reported*, never crash
 
 from __future__ import annotations
 
+import getpass
 import os
+import platform
 import shutil
+import socket
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -60,6 +63,13 @@ class System:
     display_manager_broken: bool = False
     polkit_agent: str | None = None
     unidentified_sessions: tuple[str, ...] = ()
+    # Presentation only: the CLI's text output does not need these, but the
+    # GUI header does, and a child process is the only way it learns them
+    # without reading /etc itself.
+    os_name: str = ""
+    kernel: str = ""
+    user: str = ""
+    host: str = ""
 
     @property
     def is_arch_family(self) -> bool:
@@ -87,7 +97,41 @@ def detect() -> System:
         snapshot_tools=_present(SNAPSHOT_BINARIES),
         current_desktop=_current_desktop(),
         polkit_agent=_polkit_agent(),
+        os_name=_os_name(os_release, os_id),
+        kernel=_kernel(),
+        user=_user(),
+        host=_host(),
     )
+
+
+def _os_name(os_release: dict[str, str], os_id: str) -> str:
+    for key in ("PRETTY_NAME", "NAME", "ID"):
+        value = os_release.get(key, "").strip()
+        if value:
+            return value
+    return os_id
+
+
+def _kernel() -> str:
+    try:
+        return platform.release()
+    except OSError:
+        return ""
+
+
+def _user() -> str:
+    try:
+        return getpass.getuser()
+    except (KeyError, OSError):
+        return ""
+
+
+def _host() -> str:
+    try:
+        return socket.gethostname()
+    except OSError:
+        return ""
+
 
 
 def _os_release() -> dict[str, str]:

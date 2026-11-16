@@ -41,7 +41,7 @@ def parse_line(raw: str) -> Event | None:
     """Parse one helper line.
 
     Blank lines are ignored (``None``). A line that is not a JSON object is a
-    ``raw`` event: pacman occasionally writes a warning straight to stdout and
+    ``raw`` event: the package manager occasionally writes a warning straight to
     the caller should show it, not drop it. A JSON object without a string
     ``event`` field is ``unknown`` rather than silently ignored.
     """

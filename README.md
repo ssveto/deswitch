@@ -1,7 +1,7 @@
 # deswitch
 
-Install and switch desktop environments on Arch Linux, without rebuilding the
-machine and without one user account per desktop.
+Install and switch desktop environments on Arch Linux and Debian/Ubuntu,
+without rebuilding the machine and without one user account per desktop.
 
 ```console
 $ deswitch detect          # what does deswitch see here?
@@ -15,14 +15,42 @@ $ deswitch-gui             # the same operations in a PySide6 window
 Status: `detect`, `plan`, `install`, `remove`, `status`, `probe`, `apps sync`,
 `apps undo`, the GUI and packaging are implemented.
 
+## Package managers and distro support
+
+The backend is chosen from `/etc/os-release`: Arch family → `pacman`, Debian
+and Ubuntu → `apt`, otherwise whichever of the two is actually on `PATH`.
+`deswitch detect` prints the choice. The backend id travels in the plan, so the
+root helper runs the same package manager the dry-run resolved against.
+
+Profiles carry one table per backend, because package names differ:
+
+```toml
+[packages.arch]
+core = ["xfce4-session", "xfwm4", "thunar"]
+
+[packages.apt]
+core = ["xfce4", "xfce4-session", "xfwm4", "thunar"]
+```
+
+A profile without a table for the active backend fails in `plan`, before root
+is asked for. `kde`, `gnome`, `xfce`, `lxqt`, `cinnamon` and `sway` ship apt
+lists; `hyprland` and `niri` are Arch-only for now. The apt names are seeds:
+`plan` resolves them against the real indexes, so a name that moved between
+Debian releases fails in the dry-run.
+
+The apt backend is new: DM detection is shared, but Debian's `gdm3` is left
+unmanaged (an active one is kept as-is), and removal purges the recorded
+packages without an implicit `autoremove`.
+
 ## Layout
 
 ```
 src/deswitch/
-  core/      pure Python, standard library only — detection, profiles, pacman
+  core/      pure Python, standard library only — detection, profiles, package managers
   helper/    root side (pkexec). Never imports Qt.
   gui/       PySide6 shell around the CLI (optional `gui` extra)
-  profiles/  bundled TOML profiles: kde, gnome, hyprland, niri
+  profiles/  bundled TOML profiles: kde, gnome, xfce, lxqt, cinnamon, sway,
+             hyprland, niri
 packaging/   PKGBUILD, polkit action, desktop entry and icon
 scripts/     VM harness and the package build helper
 docs/        architecture and app-visibility notes
@@ -47,7 +75,9 @@ skipped when it is absent, so the default suite stays dependency-free.
 
 ### Building the package
 
-[`packaging/README.md`](packaging/README.md) has the details; in short:
+The PKGBUILD is Arch-only; on Debian/Ubuntu run deswitch from a checkout with
+`pip install -e '.[dev]'` (a Debian package is not built yet).
+[`packaging/README.md`](packaging/README.md) has the Arch details; in short:
 
 ```console
 sudo pacman -S --needed base-devel python-build python-installer python-hatchling python-wheel

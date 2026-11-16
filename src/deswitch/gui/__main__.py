@@ -16,7 +16,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         import PySide6  # noqa: F401
     except ImportError:
         print(
-            "deswitch: PySide6 not installed (pacman -S pyside6, or pip install 'deswitch[gui]')",
+            "deswitch: PySide6 not installed (install pyside6, or pip install 'deswitch[gui]')",
             file=sys.stderr,
         )
         return 1

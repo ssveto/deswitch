@@ -1,0 +1,78 @@
+# LXQt.
+# Qt/GTK mix: the session and panel are Qt, the portal is LXQt's own. The
+# `lxqt` Arch group pulls the remaining helpers and Openbox as the WM.
+
+[profile]
+id = "lxqt"
+name = "LXQt"
+desktop_token = "LXQt"
+description = "Qt-based lightweight desktop with PCManFM-Qt and Openbox."
+session_files = ["/usr/share/xsessions/lxqt.desktop"]
+display_managers = ["sddm", "lightdm", "lxdm"]
+
+[packages.arch]
+core = [
+  "lxqt-config",
+  "lxqt-globalkeys",
+  "lxqt-menu-data",
+  "lxqt-notificationd",
+  "lxqt-panel",
+  "lxqt-policykit",
+  "lxqt-powermanagement",
+  "lxqt-qtplugin",
+  "lxqt-runner",
+  "lxqt-session",
+  "lxqt-themes",
+  "pcmanfm-qt",
+  "qterminal",
+  "xdg-desktop-portal-gtk",
+  "xdg-desktop-portal-lxqt",
+  "xdg-user-dirs",
+]
+recommended = [
+  "featherpad",
+  "lximage-qt",
+  "lxqt-archiver",
+  "lxqt-sudo",
+  "pavucontrol-qt",
+  "qps",
+  "screengrab",
+]
+full = ["lxqt"]
+
+# Debian/Ubuntu names. `lxqt-core` is the minimal session metapackage.
+[packages.apt]
+core = [
+  "lxqt-core",
+  "lxqt-qtplugin",
+  "lxqt-policykit",
+  "xdg-desktop-portal-gtk",
+  "xdg-desktop-portal-lxqt",
+  "xdg-user-dirs",
+]
+recommended = [
+  "featherpad",
+  "lximage-qt",
+  "lxqt-archiver",
+  "lxqt-sudo",
+  "pavucontrol-qt",
+  "qps",
+]
+full = ["lxqt"]
+
+[apps]
+owns = [
+  "pcmanfm-qt.desktop",
+  "qterminal.desktop",
+  "featherpad.desktop",
+  "lximage-qt.desktop",
+  "lxqt-archiver.desktop",
+]
+categories = ["LXQt"]
+
+[apps.defaults]
+"inode/directory" = "pcmanfm-qt.desktop"
+"text/plain" = "featherpad.desktop"
+"image/png" = "lximage-qt.desktop"
+"image/jpeg" = "lximage-qt.desktop"
+"application/zip" = "lxqt-archiver.desktop"

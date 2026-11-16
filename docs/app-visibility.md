@@ -67,8 +67,9 @@ Consequences to keep in mind:
 In priority order:
 
 1. **Profile `apps.owns`** — the curated headline apps per profile.
-2. **Package ownership** — `pacman -Qo <file>`, batched through
-   `Pacman.owners()`; if the owning package is in that profile's state entry
+2. **Package ownership** — the backend's owner query (`pacman -Qo <file>` on
+   Arch, `dpkg -S <file>` on Debian), batched through `PackageManager.owners()`;
+   if the owning package is in that profile's state entry
    (`added` or `previously_present`), the entry is tagged with that profile's
    token. Catches entries nobody enumerated. Profiles absent from
    `/var/lib/deswitch/state.json` never own anything.

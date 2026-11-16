@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import pytest
 
+from deswitch.core.pkg.apt import Apt
 from deswitch.core.pkg.arch import Pacman
 from deswitch.core.profiles import TIERS, load, load_all
 
@@ -38,7 +39,25 @@ def test_every_profile_and_tier_resolves_against_the_real_repositories():
     failures: list[str] = []
     for profile in load_all().values():
         for tier in TIERS:
-            result = pacman.resolve(profile.packages_for(tier))
+            result = pacman.resolve(profile.packages_for(tier, "arch"))
+            if result.unknown or result.error:
+                detail = result.error or ", ".join(result.unknown)
+                failures.append(f"{profile.id}:{tier}: {detail}")
+
+    assert not failures, "\n".join(failures)
+
+
+def test_every_profile_and_tier_resolves_against_real_apt_indexes():
+    apt = Apt()
+    if not apt.is_available():
+        pytest.skip("apt-get is not installed")
+
+    failures: list[str] = []
+    for profile in load_all().values():
+        if "apt" not in profile.backends:
+            continue
+        for tier in TIERS:
+            result = apt.resolve(profile.packages_for(tier, "apt"))
             if result.unknown or result.error:
                 detail = result.error or ", ".join(result.unknown)
                 failures.append(f"{profile.id}:{tier}: {detail}")

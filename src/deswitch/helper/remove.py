@@ -2,7 +2,7 @@
 
 Defence in depth: the helper runs as root with a request that came from an
 unprivileged process, so every package is checked against the state file and
-against the other profiles before pacman sees it.
+against the other profiles before the package manager sees it.
 """
 
 from __future__ import annotations
@@ -13,7 +13,8 @@ from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
-from deswitch.core.pkg.arch import Pacman
+from deswitch.core.pkg import manager_by_id
+from deswitch.core.pkg.base import KNOWN_BACKENDS, PackageManager
 from deswitch.core.validation import PACKAGE_RE, PROFILE_RE
 from deswitch.helper.events import Emitter, null_emitter
 from deswitch.helper.exec import Executor, SubprocessExecutor
@@ -40,7 +41,7 @@ class RemoveError(Exception):
     """The removal request is malformed."""
 
 
-def parse_request(data: object) -> tuple[str, tuple[str, ...]]:
+def parse_request(data: object) -> tuple[str, tuple[str, ...], str]:
     if not isinstance(data, Mapping):
         raise RemoveError("request must be a JSON object")
     profile = data.get("profile")
@@ -52,7 +53,12 @@ def parse_request(data: object) -> tuple[str, tuple[str, ...]]:
     for name in packages:
         if not PACKAGE_RE.match(name):
             raise RemoveError(f"invalid package name {name!r}")
-    return profile, tuple(packages)
+    backend = data.get("package_manager", "arch")
+    if not isinstance(backend, str) or backend not in KNOWN_BACKENDS:
+        raise RemoveError(
+            f"request field 'package_manager' must be one of {', '.join(KNOWN_BACKENDS)}"
+        )
+    return profile, tuple(packages), backend
 
 
 class Remover:
@@ -61,9 +67,10 @@ class Remover:
         profile: str,
         packages: Sequence[str],
         *,
+        backend: str = "arch",
         emit: Emitter | None = None,
         executor: Executor | None = None,
-        package_manager: Pacman | None = None,
+        package_manager: PackageManager | None = None,
         state_path: Path = STATE_PATH,
         log_dir: Path = LOG_DIR,
         lock_path: Path = LOCK_PATH,
@@ -73,7 +80,7 @@ class Remover:
         self.profile = profile
         self.packages = tuple(packages)
         self.executor: Executor = executor or SubprocessExecutor()
-        self.package_manager = package_manager or Pacman()
+        self.package_manager = package_manager or manager_by_id(backend)
         self.state_path = state_path
         self.lock_path = lock_path
         self.dm_unit_path = dm_unit_path
@@ -138,7 +145,10 @@ class Remover:
             self._cleanup_display_manager_link(entry)
             if code != EXIT_OK:
                 self._restore_display_manager(entry)
-                return self._fail("pacman_failed", self._last_error or f"pacman exited {code}")
+                return self._fail(
+                    "package_manager_failed",
+                    self._last_error or f"{self.package_manager.binary} exited {code}",
+                )
             self.journal.record({"event": "phase", "name": "remove", "state": "ok"})
         else:
             self.journal.record({"event": "phase", "name": "remove", "state": "skipped"})
@@ -176,7 +186,7 @@ class Remover:
         )
 
     def _restore_display_manager(self, entry: ProfileState) -> None:
-        """Undo the disable when pacman refused the transaction."""
+        """Undo the disable when the package manager refused the transaction."""
         unit = entry.display_manager
         if not unit or unit not in self.packages:
             return
@@ -249,7 +259,9 @@ class Remover:
             return
         if line.startswith("error:"):
             self._last_error = line
-            self.journal.record({"event": "error", "code": "pacman_output", "detail": line})
+            self.journal.record(
+                {"event": "error", "code": "package_manager_output", "detail": line}
+            )
             return
         if line.strip():
             self.journal.record({"event": "log", "line": line})

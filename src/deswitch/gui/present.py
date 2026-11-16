@@ -11,6 +11,7 @@ may come from an older or newer deswitch.
 
 from __future__ import annotations
 
+import datetime as dt
 from collections.abc import Mapping, Sequence
 
 from deswitch.core.events import Progress
@@ -42,6 +43,67 @@ def _join(items: Sequence[str], limit: int = 10) -> str:
     if len(items) > limit:
         shown += ", ..."
     return shown
+
+
+def _plural(count: int, noun: str) -> str:
+    return f"{count} {noun}" if count == 1 else f"{count} {noun}s"
+
+
+def human_age(stamp: str, now: dt.datetime | None = None) -> str:
+    """``2026-11-12T20:04:11Z`` -> ``3 days ago``; empty input returns ``""``."""
+    if not stamp:
+        return ""
+    text = stamp.replace("Z", "+00:00")
+    try:
+        when = dt.datetime.fromisoformat(text)
+    except ValueError:
+        return ""
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=dt.UTC)
+    today = (now or dt.datetime.now(dt.UTC)).astimezone(dt.UTC)
+    days = (today.date() - when.astimezone(dt.UTC).date()).days
+    if days <= 0:
+        return "today"
+    if days == 1:
+        return "yesterday"
+    if days < 7:
+        return f"{days} days ago"
+    return when.astimezone(dt.UTC).strftime("%d %b %Y")
+
+
+def is_current_desktop(current_desktop: str, token: str) -> bool:
+    """XDG_CURRENT_DESKTOP is a colon-separated list, e.g. ``KDE:Plasma``."""
+    values = (part.strip().casefold() for part in current_desktop.split(":"))
+    return token.casefold() in {value for value in values if value}
+
+
+def installed_view(
+    row: Mapping[str, object],
+    *,
+    current: bool,
+    now: dt.datetime | None = None,
+) -> dict[str, object]:
+    """One installed row: name, meta line, drift warning and delete state."""
+    count = _int(row.get("added"))
+    age = human_age(_text(row.get("installed_at")), now)
+    meta: list[str] = []
+    if count:
+        meta.append(_plural(count, "package"))
+    if age:
+        meta.append(f"installed {age}")
+    drift = _strings(row.get("drift"))
+    return {
+        "id": _text(row.get("id")),
+        "name": _text(row.get("name"), _text(row.get("id"), "?")),
+        "meta": " · ".join(meta),
+        "warn": f"{_plural(len(drift), 'package')} missing" if drift else "",
+        "current": current,
+        "can_remove": not current and row.get("status") != "removed",
+    }
+
+
+def deck_meta(tier: str, *, installed: bool) -> str:
+    return f"{tier} tier · installed" if installed else f"{tier} tier"
 
 
 # -- plan ------------------------------------------------------------------
@@ -82,6 +144,33 @@ def plan_rows(plan: Mapping[str, object], *, session: bool | None = None) -> lis
         rows.append(("Excluded", _join(excluded)))
     for warning in _strings(plan.get("warnings")):
         rows.append(("Warning", warning))
+    return rows
+
+
+def plan_summary(plan: Mapping[str, object]) -> str:
+    tier = _text(plan.get("tier"), "?")
+    packages = _strings(plan.get("packages"))
+    download = _int(plan.get("download_bytes"))
+    text = f"{tier} tier · {_plural(len(packages), 'package')}"
+    if download:
+        text += f" · {human_bytes(download)} download"
+    return text
+
+
+def review_rows(
+    plan: Mapping[str, object], *, session: bool | None = None
+) -> list[tuple[str, str, bool]]:
+    """The review panel's key/value rows; the third item marks a warning."""
+    rows: list[tuple[str, str, bool]] = []
+    if session is not None:
+        rows.append(("Session", "present" if session else "not present yet", False))
+    rows.append(("Snapshot", _snapshot(plan), False))
+    rows.append(("Display manager", _display_manager(plan), False))
+    excluded = _strings(plan.get("excluded"))
+    if excluded:
+        rows.append(("Excluded", _join(excluded), False))
+    for warning in _strings(plan.get("warnings")):
+        rows.append(("Warning", warning, True))
     return rows
 
 
@@ -138,7 +227,7 @@ def removal_rows(preview: Mapping[str, object]) -> list[Row]:
         rows.append(("Kept", f"{len(shared)} shared with another profile: {_join(shared)}"))
     if orphans:
         rows.append(
-            ("Orphans", f"{len(orphans)} (pacman -s removes them too): {_join(orphans)}")
+            ("Orphans", f"{len(orphans)} (the package manager removes them too): {_join(orphans)}")
         )
     return rows
 

@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "deswitch"
 version = "0.1.0"
-description = "Install and switch desktop environments on Arch Linux"
+description = "Install and switch desktop environments on Arch Linux and Debian/Ubuntu"
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "GPL-3.0-or-later" }
@@ -28,7 +28,7 @@ packages = ["src/deswitch"]
 testpaths = ["tests"]
 addopts = "-q -m 'not integration and not network'"
 markers = [
-  "integration: needs a real Arch host or package database",
+  "integration: needs a real package database (pacman or apt)",
   "network: needs network access (never run by default)",
 ]
 filterwarnings = ["error"]

@@ -103,16 +103,21 @@ def test_pacman_failure_leaves_the_profile_installed(tmp_path: Path):
 
     assert code == 1
     assert state.get("kde").status == "complete"
-    assert any(event.get("code") == "pacman_failed" for event in events)
+    assert any(event.get("code") == "package_manager_failed" for event in events)
 
 
 def test_parse_request_validates_names():
-    assert parse_request({"profile": "kde", "packages": ["dolphin"]}) == ("kde", ("dolphin",))
+    assert parse_request({"profile": "kde", "packages": ["dolphin"]}) == (
+        "kde",
+        ("dolphin",),
+        "arch",
+    )
     for bad in (
         {"profile": "../x", "packages": []},
         {"profile": "kde", "packages": ["--noconfirm"]},
         {"profile": "kde", "packages": "dolphin"},
         {"profile": "kde", "packages": [1]},
+        {"profile": "kde", "packages": [], "package_manager": "zypper"},
         [],
     ):
         with pytest.raises(RemoveError):
@@ -248,3 +253,17 @@ def test_a_failed_removal_re_enables_the_display_manager(tmp_path: Path):
     assert executor.calls[2] == ["systemctl", "enable", "sddm.service"]
     assert state.get("kde").status == "complete"
     assert any(event.get("state") == "restored" for event in events)
+
+
+def test_remover_follows_the_requested_backend(tmp_path: Path):
+    remover = Remover(
+        "kde",
+        (),
+        backend="apt",
+        executor=RecordingExecutor(),
+        state_path=tmp_path / "state.json",
+        log_dir=tmp_path / "log",
+        lock_path=tmp_path / "lock",
+    )
+    assert remover.package_manager.id == "apt"
+    assert remover.package_manager.binary == "apt-get"

@@ -261,3 +261,15 @@ def test_has_session_is_exact():
     assert system.has_session("KDE")
     assert not system.has_session("kde")
     assert system.is_arch_family
+
+
+def test_os_name_prefers_pretty_name_then_name_then_id():
+    assert detect._os_name({"PRETTY_NAME": "EndeavourOS", "NAME": "x"}, "endeavouros") == "EndeavourOS"  # noqa: E501
+    assert detect._os_name({"NAME": "Arch Linux"}, "arch") == "Arch Linux"
+    assert detect._os_name({}, "arch") == "arch"
+
+
+def test_identity_fields_are_strings():
+    assert isinstance(detect._user(), str)
+    assert isinstance(detect._host(), str)
+    assert isinstance(detect._kernel(), str)

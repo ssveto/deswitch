@@ -9,21 +9,24 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from deswitch import __version__
-from deswitch.commands import helper_argv
+from deswitch.commands import helper_argv, pkexec_available
 from deswitch.core import apps as apps_mod
 from deswitch.core import events
 from deswitch.core import overrides as overrides_mod
 from deswitch.core import probe as probe_mod
 from deswitch.core.detect import System, detect
-from deswitch.core.pkg import PackageManagerError, Pacman, human_bytes
+from deswitch.core.pkg import PackageManager, PackageManagerError, for_system, human_bytes
 from deswitch.core.plan import Plan, PlanError, build_plan
 from deswitch.core.profiles import (
     DEFAULT_TIER,
@@ -49,14 +52,16 @@ EXIT_USAGE = 2
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="deswitch",
-        description="Install and switch desktop environments on Arch Linux.",
+        description="Install and switch desktop environments on Arch Linux and Debian.",
     )
     parser.add_argument("--version", action="version", version=f"deswitch {__version__}")
     sub = parser.add_subparsers(dest="command")
 
-    sub.add_parser("detect", help="report what deswitch sees on this system").set_defaults(
-        handler=cmd_detect
+    detect_parser = sub.add_parser("detect", help="report what deswitch sees on this system")
+    detect_parser.add_argument(
+        "--json", action="store_true", help="print a machine-readable report"
     )
+    detect_parser.set_defaults(handler=cmd_detect)
 
     probe_parser = sub.add_parser("probe", help="check which launchers honour OnlyShowIn")
     probe_parser.add_argument("--clean", action="store_true", help="remove the probe entries")
@@ -142,8 +147,12 @@ def main(argv: Sequence[str] | None = None) -> int:
 # -- commands --------------------------------------------------------------
 
 
-def cmd_detect(_args: argparse.Namespace) -> int:
-    _print_system(detect())
+def cmd_detect(args: argparse.Namespace) -> int:
+    system = detect()
+    if args.json:
+        print(json.dumps(_system_json(system), indent=2))
+        return EXIT_OK
+    _print_system(system)
     return EXIT_OK
 
 
@@ -176,15 +185,15 @@ def cmd_probe(args: argparse.Namespace) -> int:
 def cmd_plan(args: argparse.Namespace) -> int:
     profile = load(args.profile)
     system = detect()
-    pacman = _pacman()
-    if not pacman.is_available():
-        print("deswitch: pacman not found", file=sys.stderr)
+    manager = _package_manager()
+    if not manager.is_available():
+        print(f"deswitch: {manager.binary} not found", file=sys.stderr)
         return EXIT_ERROR
     plan = build_plan(
         profile,
         args.tier,
         system,
-        pacman,
+        manager,
         dm_request="none" if args.no_dm else "auto",
     )
     if args.json:
@@ -197,21 +206,16 @@ def cmd_plan(args: argparse.Namespace) -> int:
 def cmd_install(args: argparse.Namespace) -> int:
     profile = load(args.profile)
     system = detect()
-    pacman = _pacman()
-    if not pacman.is_available():
-        print("deswitch: pacman not found", file=sys.stderr)
+    manager = _package_manager()
+    if not manager.is_available():
+        print(f"deswitch: {manager.binary} not found", file=sys.stderr)
         return EXIT_ERROR
-    if not system.is_arch_family:
-        print(
-            f"deswitch: {system.os_id} is not an Arch-family system; continuing anyway",
-            file=sys.stderr,
-        )
 
     plan = build_plan(
         profile,
         args.tier,
         system,
-        pacman,
+        manager,
         dm_request="none" if args.no_dm else "auto",
     )
     if args.json:
@@ -230,6 +234,9 @@ def cmd_install(args: argparse.Namespace) -> int:
         if entry is not None and entry.status == "complete":
             print("\nalready installed; nothing to do.")
             return EXIT_OK
+
+    if not _require_pkexec():
+        return EXIT_ERROR
 
     if not args.yes and not _confirm("\ncontinue?"):
         print("aborted")
@@ -250,8 +257,8 @@ def cmd_remove(args: argparse.Namespace) -> int:
 
     candidates = removal_candidates(state, args.profile)
     shared = shared_packages(state, args.profile)
-    pacman = _pacman()
-    orphans = pacman.orphans() if pacman.is_available() else ()
+    manager = _package_manager()
+    orphans = manager.orphans() if manager.is_available() else ()
 
     if args.json:
         print(
@@ -278,15 +285,18 @@ def cmd_remove(args: argparse.Namespace) -> int:
         print(f"kept          {len(shared)} shared with another profile: {', '.join(shared)}")
     if orphans:
         preview = ", ".join(orphans[:10]) + (" ..." if len(orphans) > 10 else "")
-        print(f"orphans       {len(orphans)} (pacman -s removes them too): {preview}")
+        print(f"orphans       {len(orphans)} (the package manager removes them too): {preview}")
 
     if args.dry_run:
         print("\nwould run (as root):")
         if candidates:
-            print("  " + shlex.join(pacman.remove_argv(candidates)))
+            print("  " + shlex.join(manager.remove_argv(candidates)))
         else:
             print("  (nothing to remove; state only)")
         return EXIT_OK
+
+    if not _require_pkexec():
+        return EXIT_ERROR
 
     if not args.yes and not _confirm("\ncontinue?"):
         print("aborted")
@@ -294,7 +304,12 @@ def cmd_remove(args: argparse.Namespace) -> int:
 
     return _elevate(
         "remove",
-        {"plan_version": 1, "profile": args.profile, "packages": list(candidates)},
+        {
+            "plan_version": 1,
+            "profile": args.profile,
+            "package_manager": manager.id,
+            "packages": list(candidates),
+        },
     )
 
 
@@ -435,36 +450,142 @@ def cmd_apps_undo(args: argparse.Namespace) -> int:
 
 # -- elevation -------------------------------------------------------------
 
+_PKEXEC_MISSING = (
+    "deswitch: pkexec not found; install polkit so polkit can prompt, or run "
+    "deswitch-helper as root (the VM-only sudo fallback is described in runVM.md)."
+)
+
+
+def _require_pkexec() -> bool:
+    """Fail before the confirmation prompt when pkexec cannot be run at all."""
+    if pkexec_available():
+        return True
+    print(_PKEXEC_MISSING, file=sys.stderr)
+    return False
+
 
 def _elevate(verb: str, payload: Mapping[str, object], extra: Sequence[str] = ()) -> int:
-    return _stream([*helper_argv(verb), *extra], payload)
+    """Run the helper through pkexec, passing the request in a temporary file.
+
+    The helper can already read ``--plan FILE``. Keeping the JSON off stdin is
+    what lets pkexec's text agent use the terminal when no graphical polkit
+    agent is available (for example, over SSH). A graphical session keeps using
+    its seat agent; a text session gets a short-lived ``pkttyagent``.
+    """
+    plan_path: str | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            prefix="deswitch-request-",
+            suffix=".json",
+            delete=False,
+        ) as request:
+            plan_path = request.name
+            json.dump(payload, request)
+        agent = _start_text_agent()
+        try:
+            return _stream([*helper_argv(verb), *extra, "--plan", plan_path])
+        finally:
+            _stop_text_agent(agent)
+    finally:
+        if plan_path is not None:
+            Path(plan_path).unlink(missing_ok=True)
 
 
-def _stream(argv: Sequence[str], payload: Mapping[str, object]) -> int:
+def _text_agent_argv() -> list[str] | None:
+    """Use a text agent only where no graphical polkit agent can exist."""
+    if not sys.stdin.isatty():
+        return None
+    if not os.environ.get("SSH_TTY") and (
+        os.environ.get("WAYLAND_DISPLAY") or os.environ.get("DISPLAY")
+    ):
+        return None
+    tool = shutil.which("pkttyagent")
+    if tool is None:
+        return None
+    return [tool, "--process", str(os.getpid())]
+
+
+def _start_text_agent() -> subprocess.Popen | None:
+    argv = _text_agent_argv()
+    if argv is None:
+        return None
+    try:
+        agent = subprocess.Popen(argv, stdin=None, stdout=None, stderr=None)
+    except OSError:
+        return None
+    time.sleep(0.5)
+    if agent.poll() is not None:
+        return None
+    return agent
+
+
+def _stop_text_agent(agent: subprocess.Popen | None) -> None:
+    if agent is None:
+        return
+    agent.terminate()
+    try:
+        agent.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        agent.kill()
+        agent.wait()
+
+
+def _stream(argv: Sequence[str]) -> int:
     try:
         with tempfile.TemporaryFile(mode="w+", encoding="utf-8") as errors:
             process = subprocess.Popen(
                 list(argv),
-                stdin=subprocess.PIPE,
+                # Inherit the terminal: pkexec needs it for its text agent.
+                stdin=None,
                 stdout=subprocess.PIPE,
                 stderr=errors,
                 text=True,
             )
-            assert process.stdin is not None and process.stdout is not None
-            process.stdin.write(json.dumps(payload))
-            process.stdin.close()
+            assert process.stdout is not None
             for line in process.stdout:
                 _render(line)
             code = process.wait()
             errors.seek(0)
             stderr = errors.read()
     except OSError as exc:
-        print(f"deswitch: cannot run {argv[0]}: {exc}", file=sys.stderr)
+        if argv[0] == "pkexec" and isinstance(exc, FileNotFoundError):
+            print(_PKEXEC_MISSING, file=sys.stderr)
+        else:
+            print(f"deswitch: cannot run {argv[0]}: {exc}", file=sys.stderr)
         return EXIT_ERROR
 
     if stderr.strip():
         print(stderr.strip(), file=sys.stderr)
+    if code != 0:
+        hint = _polkit_hint(stderr)
+        if hint is not None:
+            print(f"deswitch: {hint}", file=sys.stderr)
     return code
+
+
+def _polkit_hint(stderr: str) -> str | None:
+    lowered = stderr.lower()
+    if "setuid" in lowered or "incorrect permissions" in lowered:
+        return (
+            "polkit could not authenticate because its agent helper is not "
+            "usable. On a system that installed polkit while booted, start "
+            "`polkit-agent-helper.socket` (or reboot); if it persists, "
+            "reinstall polkit."
+        )
+    if "not authorized" in lowered:
+        return (
+            "polkit denied the request. The packaged action allows only the "
+            "active seat session; run from the graphical session, or use sudo "
+            "for the test VM. A text agent only helps when the policy permits it."
+        )
+    if "authentication agent" in lowered or "/dev/tty" in lowered:
+        return (
+            "no polkit agent could prompt; run from the graphical session, or "
+            "start a text agent with `pkttyagent --process $$`."
+        )
+    return None
 
 
 def _render(raw: str) -> None:
@@ -539,15 +660,15 @@ def _snapshot_summary(plan: Plan, system: System) -> str:
 
 
 def _print_dry_run(plan: Plan, *, no_snapshot: bool) -> None:
-    pacman = _pacman()
+    manager = _package_manager()
     print("\nwould run (as root):")
     if plan.snapshot.requested and not no_snapshot:
         print("  " + shlex.join(snapshot_argv(plan.snapshot, plan.profile)))
     if plan.packages:
-        print("  " + shlex.join(pacman.install_argv(plan.packages)))
+        print("  " + shlex.join(manager.install_argv(plan.packages)))
     if plan.display_manager.enable:
         print(f"  systemctl enable {plan.display_manager.enable}.service")
-    print("  " + shlex.join(helper_argv("apply")) + "  (plan on stdin)")
+    print("  " + shlex.join(helper_argv("apply")) + "  (plan via --plan FILE)")
 
 
 def _session_status(profile: Profile, system: System) -> str:
@@ -556,9 +677,47 @@ def _session_status(profile: Profile, system: System) -> str:
     return f"{profile.desktop_token} session not present yet"
 
 
+def _backend_name(system: System) -> str | None:
+    try:
+        return for_system(system).id
+    except PackageManagerError:
+        return None
+
+
+def _system_json(system: System) -> dict[str, object]:
+    """The same facts ``_print_system`` shows, for the GUI header.
+
+    Session paths and launcher names are included because the GUI shows the
+    same "what does deswitch see" picture; nothing here is policy.
+    """
+    return {
+        "version": 1,
+        "os": {
+            "id": system.os_id,
+            "name": system.os_name,
+            "family": list(system.family),
+            "arch": system.is_arch_family,
+        },
+        "user": system.user,
+        "host": system.host,
+        "kernel": system.kernel,
+        "package_manager": _backend_name(system),
+        "current_desktop": system.current_desktop,
+        "display_manager": system.display_manager,
+        "display_manager_broken": system.display_manager_broken,
+        "root_fs": system.root_fs,
+        "snapshot_tools": list(system.snapshot_tools),
+        "polkit_agent": system.polkit_agent,
+        "launchers": list(system.launchers),
+        "sessions": {token: list(paths) for token, paths in sorted(system.sessions.items())},
+        "unidentified_sessions": list(system.unidentified_sessions),
+    }
+
+
 def _print_system(system: System) -> None:
-    family = "arch family" if system.is_arch_family else "not arch"
+    family = ", ".join(system.family) or "unknown"
     print(f"os              {system.os_id} ({family})")
+    print(f"package manager {_backend_name(system) or 'unsupported'}")
     print(f"root fs         {system.root_fs or 'unknown'}")
     manager = system.display_manager or "none detected"
     if system.display_manager_broken:
@@ -584,8 +743,9 @@ def _print_system(system: System) -> None:
 # -- small utilities -------------------------------------------------------
 
 
-def _pacman() -> Pacman:
-    return Pacman()
+def _package_manager() -> PackageManager:
+    """The backend selected from /etc/os-release (a test seam)."""
+    return for_system(detect())
 
 
 def _state_for_apps() -> State | None:
@@ -625,11 +785,11 @@ def _profile_packages(state: State) -> dict[str, frozenset[str]]:
 
 
 def _package_owners(index: dict[str, Path]) -> dict[Path, str]:
-    pacman = _pacman()
-    if not pacman.is_available() or not index:
+    manager = _package_manager()
+    if not manager.is_available() or not index:
         return {}
     try:
-        return dict(pacman.owners(list(index.values())))
+        return dict(manager.owners(list(index.values())))
     except PackageManagerError as exc:
         print(f"deswitch: warning: package ownership unavailable: {exc}", file=sys.stderr)
         return {}
@@ -679,11 +839,12 @@ def _installed_packages(state: State | None) -> frozenset[str]:
     if state is None or not state.profiles:
         return frozenset()
     names = sorted({name for entry in state.profiles.values() for name in entry.added})
-    pacman = _pacman()
-    if not pacman.is_available():
-        # Without pacman we cannot detect drift; assume everything is present.
+    manager = _package_manager()
+    if not manager.is_available():
+        # Without a usable package manager we cannot detect drift; assume
+        # everything is present.
         return frozenset(names)
-    return pacman.installed(names)
+    return manager.installed(names)
 
 
 def _confirm(question: str) -> bool:

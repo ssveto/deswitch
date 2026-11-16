@@ -33,6 +33,7 @@ class FakeRunner:
 class FakePacman:
     """Duck-typed stand-in for Pacman; no subprocess, no system access."""
 
+    id = "arch"
     binary = "pacman"
 
     def __init__(

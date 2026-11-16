@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>deswitch — GUI studies</title>
+<style>
+  :root {
+    --page: #111114;
+    --panel: #1a1a1f;
+    --line: #2b2b33;
+    --text: #e9e9ee;
+    --muted: #9a9aa6;
+    --faint: #6f6f7c;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 40px 32px 64px;
+    background: var(--page);
+    color: var(--text);
+    font-family: Cantarell, "Noto Sans", "DejaVu Sans", system-ui, sans-serif;
+    line-height: 1.5;
+  }
+  header { max-width: 1080px; margin: 0 auto 30px; }
+  h1 { margin: 0 0 6px; font-size: 24px; font-weight: 700; }
+  p { margin: 0; color: var(--muted); font-size: 13.5px; max-width: 760px; }
+  .note {
+    margin-top: 14px;
+    padding: 10px 14px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--panel);
+    font-size: 12.5px;
+    color: var(--faint);
+  }
+  .grid {
+    max-width: 1080px;
+    margin: 0 auto;
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+    gap: 18px;
+  }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    overflow: hidden;
+    text-decoration: none;
+    color: inherit;
+    display: flex;
+    flex-direction: column;
+  }
+  .card:hover { border-color: #45454f; }
+  .shot {
+    position: relative;
+    height: 286px;
+    overflow: hidden;
+    border-bottom: 1px solid var(--line);
+    background: #0b0b0e;
+  }
+  .shot iframe {
+    width: 1050px;
+    height: 940px;
+    border: 0;
+    transform: scale(0.29);
+    transform-origin: top left;
+    pointer-events: none;
+  }
+  .meta { padding: 12px 14px 14px; display: flex; flex-direction: column; gap: 7px; }
+  .row { display: flex; align-items: baseline; gap: 8px; }
+  .num { font-size: 11px; color: var(--faint); }
+  .title { font-size: 14.5px; font-weight: 600; }
+  .desc { font-size: 12px; color: var(--muted); }
+  .swatches { display: flex; gap: 5px; margin-top: 2px; }
+  .sw { width: 16px; height: 16px; border-radius: 4px; border: 1px solid rgba(255,255,255,.12); }
+  .open { font-size: 12px; color: #8f9dff; margin-top: 2px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>deswitch GUI studies</h1>
+  <p>Five looks for the same single-page layout: system header, installed environments with delete, a row of available
+     environments, and the selected one's install review. Same fake data in all five, so only the design differs.</p>
+  <div class="note">Static HTML/CSS previews of what route A (QSS restyle) can render: flat fills, 1px borders, radii,
+     padding and <code>:hover</code>/<code>:checked</code> states. No shadows, blur or transitions — Qt style sheets
+     support none of them. Selection is shown on Hyprland; hover states are live.</div>
+</header>
+
+<div class="grid">
+  <a class="card" href="01-slate-console.html">
+    <div class="shot"><iframe src="01-slate-console.html" loading="lazy" title="01 slate console preview"></iframe></div>
+    <div class="meta">
+      <div class="row"><span class="num">01</span><span class="title">Slate console</span></div>
+      <div class="desc">Dense dark dashboard, hairline borders, one cool accent, compact rows.</div>
+      <div class="swatches">
+        <span class="sw" style="background:#1e1e2e"></span>
+        <span class="sw" style="background:#282839"></span>
+        <span class="sw" style="background:#36364f"></span>
+        <span class="sw" style="background:#89b4fa"></span>
+      </div>
+      <div class="open">Open 01 →</div>
+    </div>
+  </a>
+
+  <a class="card" href="02-breeze-daylight.html">
+    <div class="shot"><iframe src="02-breeze-daylight.html" loading="lazy" title="02 breeze daylight preview"></iframe></div>
+    <div class="meta">
+      <div class="row"><span class="num">02</span><span class="title">Breeze daylight</span></div>
+      <div class="desc">Light and airy, white cards on soft grey, GNOME blue, generous padding.</div>
+      <div class="swatches">
+        <span class="sw" style="background:#f7f7f9"></span>
+        <span class="sw" style="background:#ffffff"></span>
+        <span class="sw" style="background:#dedee3"></span>
+        <span class="sw" style="background:#3584e4"></span>
+      </div>
+      <div class="open">Open 02 →</div>
+    </div>
+  </a>
+
+  <a class="card" href="03-tiles.html">
+    <div class="shot"><iframe src="03-tiles.html" loading="lazy" title="03 tiles preview"></iframe></div>
+    <div class="meta">
+      <div class="row"><span class="num">03</span><span class="title">Tiles</span></div>
+      <div class="desc">Oversized environment tiles with monograms, teal accent, figures in the install banner.</div>
+      <div class="swatches">
+        <span class="sw" style="background:#151b1a"></span>
+        <span class="sw" style="background:#1b2321"></span>
+        <span class="sw" style="background:#2a3634"></span>
+        <span class="sw" style="background:#58d6a4"></span>
+      </div>
+      <div class="open">Open 03 →</div>
+    </div>
+  </a>
+
+  <a class="card" href="04-mono.html">
+    <div class="shot"><iframe src="04-mono.html" loading="lazy" title="04 mono preview"></iframe></div>
+    <div class="meta">
+      <div class="row"><span class="num">04</span><span class="title">Mono</span></div>
+      <div class="desc">Typographic and quiet: no card fills, rules only, burnt-orange accent, numbered rows.</div>
+      <div class="swatches">
+        <span class="sw" style="background:#faf8f3"></span>
+        <span class="sw" style="background:#dcd7cc"></span>
+        <span class="sw" style="background:#191917"></span>
+        <span class="sw" style="background:#a8452a"></span>
+      </div>
+      <div class="open">Open 04 →</div>
+    </div>
+  </a>
+
+  <a class="card" href="05-tonal-indigo.html">
+    <div class="shot"><iframe src="05-tonal-indigo.html" loading="lazy" title="05 tonal indigo preview"></iframe></div>
+    <div class="meta">
+      <div class="row"><span class="num">05</span><span class="title">Tonal indigo</span></div>
+      <div class="desc">One indigo ramp, rounded cards, pill buttons, install facts as a stat row.</div>
+      <div class="swatches">
+        <span class="sw" style="background:#1a1a2b"></span>
+        <span class="sw" style="background:#232338"></span>
+        <span class="sw" style="background:#33334f"></span>
+        <span class="sw" style="background:#5b6cff"></span>
+      </div>
+      <div class="open">Open 05 →</div>
+    </div>
+  </a>
+</div>
+</body>
+</html>

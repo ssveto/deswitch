@@ -5,7 +5,8 @@ Invoked as ``pkexec /usr/bin/deswitch-helper apply`` (or, during development,
 
 * never import Qt, never import ``deswitch.gui``;
 * emit newline-delimited JSON on stdout, one object per line, nothing else;
-* be idempotent and resumable — pacman can fail halfway through a transaction.
+* be idempotent and resumable — the package manager can fail halfway through a
+  transaction.
 
 Both subcommands read a JSON request from stdin (or ``--plan FILE``).
 """
@@ -47,8 +48,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     emit = make_emitter()
 
     # The packaged helper is executable by everyone but only useful as root.
-    # Refusing early keeps a direct invocation from reaching pacman or the
-    # state file with the wrong privileges.
+    # Refusing early keeps a direct invocation from reaching the package manager
+    # or the state file with the wrong privileges.
     if os.geteuid() != 0:
         emit(
             {
@@ -69,8 +70,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.command == "apply":
             plan = Plan.from_json(payload)
             return Applier(plan, emit=emit, snapshot_enabled=not args.no_snapshot).run()
-        profile, packages = parse_request(payload)
-        return Remover(profile, packages, emit=emit).run()
+        profile, packages, backend = parse_request(payload)
+        return Remover(profile, packages, backend=backend, emit=emit).run()
     except (PlanError, RemoveError) as exc:
         emit({"event": "error", "code": "invalid_request", "detail": str(exc)})
         return 2

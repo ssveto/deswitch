@@ -218,6 +218,18 @@ agent authenticated the test user, and the full `deswitch install hyprland
 (369 → 194 after removing the 175 recorded packages). The polkit **graphical**
 agent path was verified in the later packaging session (below).
 
+**Correction (2026-11-15):** the package's polkit action allows only the active
+seat session (`allow_active=auth_admin_keep`, `allow_inactive=no`,
+`allow_any=no`), so an SSH-started process is denied without a prompt. The
+earlier SSH result must have used the generic `org.freedesktop.policykit.exec`
+action before the package policy was installed. The CLI no longer pipes the plan
+to pkexec on stdin — it writes a temporary file and passes `--plan`, and starts
+`pkttyagent` for a text session — but no text agent can override an
+inactive-session denial. Exercise install/remove from the seat, or use the
+VM-only sudo fallback documented in `runVM.md`. Hyprland's `hyprpolkitagent` is
+installed by the profile but is not started automatically; run it inside the
+seat or add it as `exec-once`.
+
 ### Milestone 5: packaging, CI and the graphical polkit path
 
 - `packaging/PKGBUILD`, `deswitch.desktop`, `deswitch.svg` and
@@ -389,3 +401,59 @@ Remaining, all release hygiene rather than code:
   because this checkout has no push credentials.
 - ✅ Source-level conflict and generic-tool ownership findings are decided.
 - ✅ Full unit suite + integration checks + ruff green.
+
+## GUI redesign — 04 Mono (2026-11-16)
+
+- Five static studies live in `docs/mockups/`; **04 Mono** was chosen and is the
+  spec for the shipped window. `src/deswitch/gui/style.py` is the QSS
+  translation, applied in `gui/window.py:main`.
+- The tab widget is gone. One page: header, installed rows, environment decks,
+  review for the selected deck, footer with app visibility. Removal and app
+  visibility are dialogs; `probe` stays CLI-only by design.
+- Selecting a deck auto-resolves `plan --json`; a stale response (other profile
+  or tier) is dropped instead of overwriting the review.
+- `detect --json` now exists for the header, including pretty distro name, user,
+  host, kernel and current desktop. `System` gained four presentation-only
+  fields with defaults so existing constructors keep working.
+- Profiles expose an optional single-line `description` (validated, ≤160 chars).
+- Deleting the running session is refused in two places: the row's button is
+  disabled, and `open_removal` checks `XDG_CURRENT_DESKTOP` again.
+- Still QSS-limited by design: no shadows, transitions or generated content;
+  the checkmark is a filled square, the chip prefix is literal text, and deck
+  separators are 1px `QFrame` widgets.
+- Verified: ruff, full offscreen suite, `deswitch plan kde --json`, real
+  `detect --json`, and a headless start of `deswitch-gui`. The mockup screenshots
+  used for comparison live in `docs/mockups/`.
+- After committing, `scripts/package.sh --update-checksums` is required before a
+  package build: the PKGBUILD pins a source archive checksum over `src/`.
+
+## Multi-backend and four new profiles (2026-11-16)
+
+- Profiles now carry one package table per backend (`[packages.arch]`,
+  `[packages.apt]`); tiers are cumulative *within* a backend. A profile without
+  a table for the active backend fails in `plan`, before pkexec.
+- New profiles: `xfce`, `lxqt`, `cinnamon` (full desktops) and `sway`
+  (compositor, `owns = []`). `kde`, `gnome` and the new four ship apt lists;
+  `hyprland` and `niri` remain Arch-only.
+- Backend selection lives in `core/pkg/__init__.py` (`for_system`,
+  `manager_by_id`): Arch family → `Pacman`, Debian/Ubuntu → `Apt`, otherwise
+  whichever binary is on `PATH`. `detect` and `detect --json` report the choice.
+- Plans carry `package_manager`; `Plan.from_json` accepts only `arch`/`apt`, and
+  the helper's apply/remove pick the same backend. Remove requests also carry
+  the field (default `arch` for older payloads).
+- apt specifics: no `groups()`; `dpkg-query -W` for installation state;
+  `dpkg -S` for ownership; `apt-get --simulate` for size/unknown names;
+  `apt-get purge -y` for removal (no implicit autoremove); dpkg conffile
+  prompts are forced to the packaged defaults.
+- Debian display manager: `gdm3` is not in the DM registry, so an active one is
+  kept as unmanaged; SDDM remains the only auto-installed manager.
+- Debian sway uses `lxpolkit` (there is no `polkit-gnome` in trixie) and
+  `mako-notifier` instead of Arch's `mako`.
+- GUI: the Available section wraps at four cards per row with 1px `vline` /
+  `hline` rules.
+- Verified on the Arch host: full unit suite, `ruff check`, `pytest -m
+  integration` (new profiles resolve against the real pacman repos), and
+  `deswitch plan xfce|lxqt|cinnamon|sway`. The apt backend was also exercised
+  against a `debian:trixie-slim` container: every apt tier resolves with a real
+  download size, and `dpkg-query`/`dpkg -S` parsing was checked against the
+  live package database. A packaged Debian/Ubuntu VM run is still pending.

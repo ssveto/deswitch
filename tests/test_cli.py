@@ -1,3 +1,4 @@
+import io
 import json
 import os
 from pathlib import Path
@@ -78,6 +79,40 @@ def test_detect_runs(capsys):
     assert "polkit agent" in out
 
 
+def test_detect_json_carries_the_presentation_fields(monkeypatch, capsys):
+    system = System(
+        **{
+            **SYSTEM.__dict__,
+            "os_name": "EndeavourOS",
+            "kernel": "6.17.7-arch1",
+            "user": "sveto",
+            "host": "thinkpad",
+        }
+    )
+    monkeypatch.setattr(cli, "detect", lambda: system)
+
+    assert cli.main(["detect", "--json"]) == 0
+    document = json.loads(capsys.readouterr().out)
+
+    assert document["version"] == 1
+    assert document["os"] == {
+        "id": "endeavouros",
+        "name": "EndeavourOS",
+        "family": ["endeavouros", "arch"],
+        "arch": True,
+    }
+    assert document["user"] == "sveto"
+    assert document["host"] == "thinkpad"
+    assert document["kernel"] == "6.17.7-arch1"
+    assert document["current_desktop"] == "Hyprland"
+    assert document["display_manager"] == "greetd"
+    assert document["root_fs"] == "btrfs"
+    assert document["snapshot_tools"] == ["snapper"]
+    assert document["sessions"]["Hyprland"] == [
+        "/usr/share/wayland-sessions/hyprland.desktop"
+    ]
+
+
 def test_render_maps_events_and_surfaces_unparseable_lines(capsys):
     cli._render('{"event": "phase", "name": "install", "state": "start", "total": 2}')
     cli._render('{"event": "pkg", "name": "dolphin", "current": 1, "total": 2}')
@@ -95,7 +130,7 @@ def test_render_maps_events_and_surfaces_unparseable_lines(capsys):
 
 
 def test_unknown_profile_exits_1(capsys, system):
-    assert cli.main(["plan", "xfce"]) == 1
+    assert cli.main(["plan", "i3"]) == 1
     assert "unknown profile" in capsys.readouterr().err
 
 
@@ -115,7 +150,7 @@ def app_tree(tmp_path, monkeypatch):
         ProfileState(tier="core", status="complete", added=("plasma-desktop",)),
     )
     monkeypatch.setattr(cli, "_state_for_apps", lambda: state)
-    monkeypatch.setattr(cli, "_pacman", lambda: FakePacman())
+    monkeypatch.setattr(cli, "_package_manager", lambda: FakePacman())
     return data
 
 
@@ -230,7 +265,7 @@ def test_apps_undo_refuses_an_edited_target_without_force(app_tree, capsys):
 
 
 def test_plan_defaults_to_recommended(system, monkeypatch, capsys):
-    monkeypatch.setattr(cli, "_pacman", lambda: FakePacman(resolved=("dolphin",)))
+    monkeypatch.setattr(cli, "_package_manager", lambda: FakePacman(resolved=("dolphin",)))
     assert cli.main(["plan", "kde"]) == 0
     out = capsys.readouterr().out
     assert "tier          recommended" in out
@@ -238,14 +273,14 @@ def test_plan_defaults_to_recommended(system, monkeypatch, capsys):
     assert "snapper, config root (automatic)" in out
 
 
-def test_plan_refuses_without_pacman(system, monkeypatch, capsys):
-    monkeypatch.setattr(cli, "_pacman", lambda: FakePacman(available=False))
+def test_plan_refuses_without_package_manager(system, monkeypatch, capsys):
+    monkeypatch.setattr(cli, "_package_manager", lambda: FakePacman(available=False))
     assert cli.main(["plan", "kde"]) == 1
     assert "pacman not found" in capsys.readouterr().err
 
 
 def test_plan_reports_unresolved_packages_as_an_error(system, monkeypatch, capsys):
-    monkeypatch.setattr(cli, "_pacman", lambda: FakePacman(unknown=("nosuchpkg",)))
+    monkeypatch.setattr(cli, "_package_manager", lambda: FakePacman(unknown=("nosuchpkg",)))
     assert cli.main(["plan", "kde", "--json"]) == 1
     captured = capsys.readouterr()
     assert captured.out == ""
@@ -255,6 +290,7 @@ def test_plan_reports_unresolved_packages_as_an_error(system, monkeypatch, capsy
 
 def test_plan_surfaces_package_manager_errors(system, monkeypatch, capsys):
     class Broken:
+        id = "arch"
         binary = "pacman"
 
         def is_available(self):
@@ -269,7 +305,7 @@ def test_plan_surfaces_package_manager_errors(system, monkeypatch, capsys):
         def resolve(self, _packages):
             raise PackageManagerError("database is locked")
 
-    monkeypatch.setattr(cli, "_pacman", Broken)
+    monkeypatch.setattr(cli, "_package_manager", Broken)
     assert cli.main(["plan", "kde"]) == 1
     assert "database is locked" in capsys.readouterr().err
 
@@ -277,7 +313,7 @@ def test_plan_surfaces_package_manager_errors(system, monkeypatch, capsys):
 def test_plan_reports_installing_a_missing_display_manager(monkeypatch, capsys):
     bare = System(**{**SYSTEM.__dict__, "display_manager": None})
     monkeypatch.setattr(cli, "detect", lambda: bare)
-    monkeypatch.setattr(cli, "_pacman", lambda: FakePacman(resolved=("sddm",)))
+    monkeypatch.setattr(cli, "_package_manager", lambda: FakePacman(resolved=("sddm",)))
 
     assert cli.main(["plan", "kde", "--tier", "core"]) == 0
     assert "would install and enable sddm" in capsys.readouterr().out
@@ -288,7 +324,7 @@ def test_plan_reports_a_foreign_display_manager_removed_by_expansion(monkeypatch
     monkeypatch.setattr(cli, "detect", lambda: active)
     monkeypatch.setattr(
         cli,
-        "_pacman",
+        "_package_manager",
         lambda: FakePacman(
             groups={"plasma": ("plasma-desktop", "sddm-kcm")},
             resolved=("plasma-desktop",),
@@ -302,7 +338,7 @@ def test_plan_reports_a_foreign_display_manager_removed_by_expansion(monkeypatch
 def test_no_dm_keeps_a_desktop_profile_at_a_tty(monkeypatch, capsys):
     bare = System(**{**SYSTEM.__dict__, "display_manager": None})
     monkeypatch.setattr(cli, "detect", lambda: bare)
-    monkeypatch.setattr(cli, "_pacman", lambda: FakePacman(resolved=("plasma-desktop",)))
+    monkeypatch.setattr(cli, "_package_manager", lambda: FakePacman(resolved=("plasma-desktop",)))
 
     assert cli.main(["plan", "kde", "--tier", "core", "--no-dm"]) == 0
     out = capsys.readouterr().out
@@ -311,20 +347,20 @@ def test_no_dm_keeps_a_desktop_profile_at_a_tty(monkeypatch, capsys):
 
 
 def test_install_dry_run_shows_argv_and_never_elevates(system, monkeypatch, no_elevation, capsys):
-    monkeypatch.setattr(cli, "_pacman", lambda: FakePacman(resolved=("hyprland",)))
+    monkeypatch.setattr(cli, "_package_manager", lambda: FakePacman(resolved=("hyprland",)))
     assert cli.main(["install", "hyprland", "--dry-run"]) == 0
     out = capsys.readouterr().out
     assert no_elevation == []
     assert "would run (as root):" in out
     assert "pacman -S --needed --noconfirm --noprogressbar --color=never -- hyprland" in out
     assert "pkexec" in out
-    assert "(plan on stdin)" in out
+    assert "(plan via --plan FILE)" in out
 
 
 def test_install_noop_on_a_complete_profile_asks_for_no_password(
     system, monkeypatch, no_elevation, capsys
 ):
-    monkeypatch.setattr(cli, "_pacman", lambda: FakePacman(resolved=()))
+    monkeypatch.setattr(cli, "_package_manager", lambda: FakePacman(resolved=()))
     state = State()
     state.put("hyprland", ProfileState(tier="core", status="complete", added=("hyprland",)))
     monkeypatch.setattr(cli, "_load_state", lambda: state)
@@ -335,8 +371,11 @@ def test_install_noop_on_a_complete_profile_asks_for_no_password(
 
 
 def test_install_passes_the_plan_to_the_helper(system, monkeypatch, no_elevation):
-    monkeypatch.setattr(cli, "_pacman", lambda: FakePacman(resolved=("hyprland", "fuzzel")))
+    monkeypatch.setattr(
+        cli, "_package_manager", lambda: FakePacman(resolved=("hyprland", "fuzzel"))
+    )
     monkeypatch.setattr(cli, "_load_state", lambda: State())
+    monkeypatch.setattr(cli, "pkexec_available", lambda: True)
 
     assert cli.main(["install", "hyprland", "--yes", "--no-snapshot"]) == 0
     verb, payload, extra = no_elevation[0]
@@ -346,9 +385,163 @@ def test_install_passes_the_plan_to_the_helper(system, monkeypatch, no_elevation
     assert extra == ("--no-snapshot",)
 
 
+def test_elevate_writes_the_plan_to_a_temporary_file(monkeypatch):
+    monkeypatch.setattr(cli, "_text_agent_argv", lambda: None)
+    captured = {}
+
+    def fake_stream(argv):
+        captured["argv"] = list(argv)
+        path = Path(captured["argv"][-1])
+        captured["payload"] = json.loads(path.read_text(encoding="utf-8"))
+        captured["existed"] = path.exists()
+        return 0
+
+    monkeypatch.setattr(cli, "_stream", fake_stream)
+    payload = {"plan_version": 1, "profile": "hyprland"}
+
+    assert cli._elevate("apply", payload, ("--no-snapshot",)) == 0
+    assert "--no-snapshot" in captured["argv"]
+    assert captured["argv"][-2] == "--plan"
+    assert captured["payload"] == payload
+    assert captured["existed"] is True
+    assert not Path(captured["argv"][-1]).exists()
+
+
+def test_text_agent_is_used_for_a_text_session_only(monkeypatch):
+    monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(cli.shutil, "which", lambda _name: "/usr/bin/pkttyagent")
+    monkeypatch.delenv("SSH_TTY", raising=False)
+    monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+    monkeypatch.delenv("DISPLAY", raising=False)
+
+    assert cli._text_agent_argv() == [
+        "/usr/bin/pkttyagent",
+        "--process",
+        str(cli.os.getpid()),
+    ]
+
+    monkeypatch.setenv("SSH_TTY", "/dev/pts/0")
+    monkeypatch.setenv("WAYLAND_DISPLAY", "wayland-1")
+    assert cli._text_agent_argv() == [
+        "/usr/bin/pkttyagent",
+        "--process",
+        str(cli.os.getpid()),
+    ]
+
+    monkeypatch.delenv("SSH_TTY")
+    assert cli._text_agent_argv() is None
+
+    monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: False)
+    assert cli._text_agent_argv() is None
+
+
+def test_elevate_starts_and_stops_the_text_agent(monkeypatch):
+    events = []
+
+    class FakeAgent:
+        def poll(self):
+            events.append("poll")
+            return None
+
+        def terminate(self):
+            events.append("terminate")
+
+        def wait(self, timeout=None):
+            events.append(("wait", timeout))
+            return 0
+
+    monkeypatch.setattr(
+        cli,
+        "_text_agent_argv",
+        lambda: ["pkttyagent", "--process", "1"],
+    )
+    monkeypatch.setattr(cli.subprocess, "Popen", lambda argv, **kwargs: FakeAgent())
+    monkeypatch.setattr(cli.time, "sleep", lambda _seconds: events.append("sleep"))
+    monkeypatch.setattr(cli, "_stream", lambda argv: 0)
+
+    assert cli._elevate("apply", {"plan_version": 1}) == 0
+    assert events == ["sleep", "poll", "terminate", ("wait", 5)]
+
+
+def test_stream_inherits_stdin_and_explains_a_policy_denial(monkeypatch, capsys):
+    captured = {}
+
+    class FakeProcess:
+        returncode = 127
+        stdout = io.StringIO("")
+
+        def wait(self):
+            return self.returncode
+
+    def fake_popen(argv, **kwargs):
+        captured.update(kwargs)
+        kwargs["stderr"].write(
+            "Error executing command as another user: Not authorized\n"
+        )
+        return FakeProcess()
+
+    monkeypatch.setattr(cli.subprocess, "Popen", fake_popen)
+
+    assert cli._stream(["pkexec", "deswitch-helper", "apply", "--plan", "/tmp/x"]) == 127
+    assert captured["stdin"] is None
+    err = capsys.readouterr().err
+    assert "Not authorized" in err
+    assert "active seat" in err
+    assert "sudo" in err
+
+
+def test_stream_explains_a_broken_agent_helper(monkeypatch, capsys):
+    class FakeProcess:
+        returncode = 127
+        stdout = io.StringIO("")
+
+        def wait(self):
+            return self.returncode
+
+    def fake_popen(argv, **kwargs):
+        kwargs["stderr"].write(
+            "polkit-agent-helper-1: needs to be setuid root\n"
+            "Error: Incorrect permissions on /usr/lib/polkit-1/polkit-agent-helper-1\n"
+            "==== AUTHENTICATION FAILED ====\n"
+            "Error executing command as another user: Not authorized\n"
+        )
+        return FakeProcess()
+
+    monkeypatch.setattr(cli.subprocess, "Popen", fake_popen)
+
+    assert cli._stream(["pkexec", "deswitch-helper", "apply"]) == 127
+    err = capsys.readouterr().err
+    assert "agent helper" in err
+    assert "polkit-agent-helper.socket" in err
+
+
+def test_stream_explains_a_missing_text_agent(monkeypatch, capsys):
+    class FakeProcess:
+        returncode = 127
+        stdout = io.StringIO("")
+
+        def wait(self):
+            return self.returncode
+
+    def fake_popen(argv, **kwargs):
+        kwargs["stderr"].write(
+            "Error creating textual authentication agent: "
+            "Error opening current controlling terminal for the process "
+            "(`/dev/tty'): No such device or address\n"
+        )
+        return FakeProcess()
+
+    monkeypatch.setattr(cli.subprocess, "Popen", fake_popen)
+
+    assert cli._stream(["pkexec", "/bin/true"]) == 127
+    err = capsys.readouterr().err
+    assert "pkttyagent" in err
+
+
 def test_install_without_a_tty_and_without_yes_refuses(system, monkeypatch, no_elevation, capsys):
-    monkeypatch.setattr(cli, "_pacman", lambda: FakePacman(resolved=("hyprland",)))
+    monkeypatch.setattr(cli, "_package_manager", lambda: FakePacman(resolved=("hyprland",)))
     monkeypatch.setattr(cli, "_load_state", lambda: State())
+    monkeypatch.setattr(cli, "pkexec_available", lambda: True)
     monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: False, raising=False)
 
     assert cli.main(["install", "hyprland"]) == 1
@@ -356,11 +549,63 @@ def test_install_without_a_tty_and_without_yes_refuses(system, monkeypatch, no_e
     assert "pass --yes" in capsys.readouterr().err
 
 
+def test_install_refuses_without_pkexec_before_prompting(
+    system, monkeypatch, no_elevation, capsys
+):
+    monkeypatch.setattr(cli, "_package_manager", lambda: FakePacman(resolved=("hyprland",)))
+    monkeypatch.setattr(cli, "_load_state", lambda: State())
+    monkeypatch.setattr(cli, "pkexec_available", lambda: False)
+    monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: False, raising=False)
+
+    assert cli.main(["install", "hyprland"]) == 1
+    err = capsys.readouterr().err
+    assert no_elevation == []
+    assert "pkexec not found" in err
+    assert "polkit" in err
+    assert "runVM.md" in err
+    assert "pass --yes" not in err
+
+
+def test_install_dry_run_still_works_without_pkexec(
+    system, monkeypatch, no_elevation, capsys
+):
+    monkeypatch.setattr(cli, "_package_manager", lambda: FakePacman(resolved=("hyprland",)))
+    monkeypatch.setattr(cli, "pkexec_available", lambda: False)
+
+    assert cli.main(["install", "hyprland", "--dry-run"]) == 0
+    assert no_elevation == []
+    assert "would run (as root):" in capsys.readouterr().out
+
+
+def test_remove_refuses_without_pkexec(system, monkeypatch, no_elevation, capsys):
+    state = State()
+    state.put("kde", ProfileState(tier="core", status="complete", added=("dolphin",)))
+    monkeypatch.setattr(cli, "_load_state", lambda: state)
+    monkeypatch.setattr(cli, "_package_manager", lambda: FakePacman())
+    monkeypatch.setattr(cli, "pkexec_available", lambda: False)
+
+    assert cli.main(["remove", "kde", "--yes"]) == 1
+    assert no_elevation == []
+    assert "pkexec not found" in capsys.readouterr().err
+
+
+def test_stream_explains_a_missing_pkexec(monkeypatch, capsys):
+    def fake_popen(_argv, **_kwargs):
+        raise FileNotFoundError(2, "No such file or directory", "pkexec")
+
+    monkeypatch.setattr(cli.subprocess, "Popen", fake_popen)
+
+    assert cli._stream(["pkexec", "deswitch-helper", "apply"]) == 1
+    err = capsys.readouterr().err
+    assert "pkexec not found" in err
+    assert "polkit" in err
+
+
 def test_remove_dry_run_lists_packages_and_orphans(system, monkeypatch, capsys):
     state = State()
     state.put("kde", ProfileState(tier="core", status="complete", added=("dolphin", "kate")))
     monkeypatch.setattr(cli, "_load_state", lambda: state)
-    monkeypatch.setattr(cli, "_pacman", lambda: FakePacman(orphans=("libkscreen",)))
+    monkeypatch.setattr(cli, "_package_manager", lambda: FakePacman(orphans=("libkscreen",)))
 
     assert cli.main(["remove", "kde", "--dry-run"]) == 0
     out = capsys.readouterr().out
@@ -380,7 +625,7 @@ def test_remove_keeps_packages_shared_with_another_profile(system, monkeypatch, 
     state.put("kde", ProfileState(tier="core", status="complete", added=("dolphin", "kate")))
     state.put("gnome", ProfileState(tier="core", status="complete", added=("kate",)))
     monkeypatch.setattr(cli, "_load_state", lambda: state)
-    monkeypatch.setattr(cli, "_pacman", lambda: FakePacman())
+    monkeypatch.setattr(cli, "_package_manager", lambda: FakePacman())
 
     assert cli.main(["remove", "kde", "--dry-run"]) == 0
     out = capsys.readouterr().out
@@ -410,7 +655,7 @@ def test_remove_json_is_a_preview_that_never_elevates(
     state.put("kde", ProfileState(tier="core", status="complete", added=("dolphin", "kate")))
     state.put("gnome", ProfileState(tier="core", status="complete", added=("kate",)))
     monkeypatch.setattr(cli, "_load_state", lambda: state)
-    monkeypatch.setattr(cli, "_pacman", lambda: FakePacman(orphans=("libkscreen",)))
+    monkeypatch.setattr(cli, "_package_manager", lambda: FakePacman(orphans=("libkscreen",)))
 
     assert cli.main(["remove", "kde", "--json"]) == 0
     payload = json.loads(capsys.readouterr().out)
@@ -435,7 +680,7 @@ def test_status_json_reports_every_bundled_profile(system, monkeypatch, capsys):
     assert cli.main(["status", "--json"]) == 0
     payload = json.loads(capsys.readouterr().out)
     rows = {row["id"]: row for row in payload["profiles"]}
-    assert set(rows) == {"gnome", "hyprland", "kde", "niri"}
+    assert set(rows) == {"gnome", "hyprland", "kde", "niri", "xfce", "lxqt", "cinnamon", "sway"}
     assert rows["hyprland"]["installed"] is True
     assert rows["hyprland"]["status"] == "complete"
     assert rows["hyprland"]["tier"] == "core"

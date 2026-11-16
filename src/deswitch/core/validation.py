@@ -37,6 +37,7 @@ def validate_profile_fields(
     desktop_token: str,
     session_files: Sequence[str],
     display_managers: Sequence[str],
+    description: str = "",
     source: str = "<profile>",
 ) -> None:
     if not PROFILE_RE.fullmatch(profile_id):
@@ -59,6 +60,11 @@ def validate_profile_fields(
             raise ValidationError(
                 f"{source}: display manager {manager!r} must match {DISPLAY_MANAGER_RE.pattern}"
             )
+    if description:
+        if len(description) > 160:
+            raise ValidationError(f"{source}: description must be at most 160 characters")
+        if any(character in description for character in ("\n", "\r", "\0")):
+            raise ValidationError(f"{source}: description must be a single line")
 
 
 def validate_apps(

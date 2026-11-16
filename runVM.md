@@ -111,20 +111,54 @@ desktop is installed.
 
 ```console
 sudo pacman -S --needed polkit desktop-file-utils
+sudo systemctl start polkit-agent-helper.socket   # skipped by a boot-time install
 deswitch plan kde --tier core
+# in the graphical session:
 deswitch install kde --tier core --yes
 ```
 
-Expect about 469 packages / 521 MiB for KDE core. `pkexec` may ask for the
-`sveto` password (`deswitch`) through its text agent. Undo with:
+Installing `polkit` into an already-booted VM does not start
+`polkit-agent-helper.socket` (it is pulled in by `sockets.target` at boot). Until
+it runs, the text agent fails with "needs to be setuid root" and pkexec reports
+"AUTHENTICATION FAILED" / "Not authorized". Start the socket as above or reboot;
+`polkit.service` alone is not enough.
+
+Expect about 469 packages / 521 MiB for KDE core. In the seat, `pkexec` may ask
+for the `sveto` password (`deswitch`) through the polkit agent.
+
+The packaged polkit action (`org.deswitch.helper`) allows only the **active seat
+session** (`allow_active=auth_admin_keep`, `allow_inactive=no`,
+`allow_any=no`). A process started over SSH is not the active seat, so polkit
+denies it without a prompt. Run installs from the graphical session (section 4),
+or use the VM-only fallback below.
+
+The CLI passes the plan with `--plan FILE` and leaves stdin on the terminal, so
+a text agent can prompt when the policy allows it. In a text session the CLI
+starts `pkttyagent` automatically, but that cannot override an inactive-session
+denial.
+
+#### VM-only fallback over SSH
+
+The test VM has passwordless sudo. Build the plan and run the helper directly;
+this bypasses polkit and is only appropriate for the throwaway VM:
+
+```console
+deswitch plan kde --json > /tmp/kde-plan.json
+sudo /usr/bin/deswitch-helper apply --plan /tmp/kde-plan.json
+```
+
+The helper prints JSON events rather than the CLI's progress display. After it
+finishes, `deswitch status` shows the profile as installed.
+
+Undo from the seat with:
 
 ```console
 deswitch remove kde --yes
 ```
 
-Note: `pacman -Q deswitch` says "package not found" even when the CLI works.
-The wheel is a pip install, not a pacman package. Use
-`python -m pip show deswitch` to check it.
+Note: with the wheel-only install, `pacman -Q deswitch` says "package not
+found" even when the CLI works. The wheel is a pip install, not a pacman
+package. Use `python -m pip show deswitch` to check it.
 
 ## 4. GUI
 
@@ -201,6 +235,16 @@ Run the GUI **inside the graphical session**, not from an SSH shell. The polkit
 agent only treats the seat session as active, so install/remove authentication
 from an SSH process behaves differently. The test password is `deswitch`.
 
+Plasma starts `polkit-kde-agent` itself. Hyprland does not start
+`hyprpolkitagent` automatically; in a Hyprland seat, start it once from a
+terminal in that session:
+
+```console
+/usr/lib/hyprpolkitagent/hyprpolkitagent &
+```
+
+Or add the same command as `exec-once` in `~/.config/hypr/hyprland.conf`.
+
 ### 4.4 Optional: install the packaged app (menu entry + polkit action)
 
 The wheel does not install `/usr/share/applications/deswitch.desktop`, the icon
@@ -261,16 +305,32 @@ scripts/vm/vm.sh ssh 'deswitch --version'
 shut the guest down cleanly (`sudo poweroff`) instead of closing the QEMU window
 or killing it.
 
+### `Error executing command as another user: Not authorized`
+
+With the packaged policy this is expected over SSH. The action allows only the
+active seat session, and an SSH process is remote/inactive, so polkit denies it
+without prompting. Check the journal:
+
+```console
+scripts/vm/vm.sh ssh 'sudo journalctl _COMM=pkexec --since "10 min ago" --no-pager'
+```
+
+Run the install from the graphical session instead (section 4), or use the
+VM-only sudo fallback in section 3. `pkttyagent` only helps when the policy
+allows inactive sessions; it cannot override `allow_inactive=no`.
+
+In a graphical session, make sure the seat agent is running:
+`polkit-kde-agent` for Plasma, `hyprpolkitagent` for Hyprland.
+
 ### `deswitch-gui` fails with `No module named 'PySide6'`
 
 ```console
 sudo pacman -S pyside6
 ```
 
-The wheel currently in `dist/` was built before the entry-point fix and points
-`deswitch-gui` at `deswitch.gui.window:main`, so this case shows a traceback
-instead of the friendly hint. The packaged build has the corrected entry point.
-Rebuild the wheel if you want the hint without a GUI:
+An older wheel may point `deswitch-gui` at `deswitch.gui.window:main`, so this
+case shows a traceback instead of the friendly hint. The current build has the
+corrected entry point. Rebuild the wheel if you want the hint without a GUI:
 
 ```console
 .venv/bin/python -m build --wheel --outdir dist

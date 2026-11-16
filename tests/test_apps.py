@@ -33,9 +33,11 @@ def profile(profile_id: str, token: str, *, owns=(), categories=()):
                 "desktop_token": token,
             },
             "packages": {
-                "core": [f"{profile_id}-core"],
-                "recommended": [f"{profile_id}-recommended"],
-                "full": [f"{profile_id}-full"],
+                "arch": {
+                    "core": [f"{profile_id}-core"],
+                    "recommended": [f"{profile_id}-recommended"],
+                    "full": [f"{profile_id}-full"],
+                }
             },
             "apps": {"owns": list(owns), "categories": list(categories)},
         },

@@ -65,4 +65,13 @@ A process started over SSH is not part of the graphical session, so polkit's
 4. Drive it over VNC on `127.0.0.1:5901` (for example with `vncdotool`), or use
    `vm.sh monitor 'sendkey ...'`; `vm.sh shot` captures the framebuffer.
 
-The polkit agent (`polkit-kde-agent`) is part of the KDE core profile.
+The polkit agent (`polkit-kde-agent`) is part of the KDE core profile and starts
+with Plasma. Hyprland installs `hyprpolkitagent` but does not start it; run
+`/usr/lib/hyprpolkitagent/hyprpolkitagent &` from a terminal in the seat (or add
+it as `exec-once`) before testing authentication there.
+
+The packaged `org.deswitch.helper` action allows only the active seat session
+(`allow_inactive=no`), so `deswitch install` over SSH is denied by polkit. Run
+it from the seat, or use the VM-only sudo fallback in `runVM.md`. The CLI now
+passes the plan with `--plan FILE` and starts `pkttyagent` in a text session,
+but a text agent cannot override an inactive-session denial.

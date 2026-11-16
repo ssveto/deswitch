@@ -1,0 +1,92 @@
+# Xfce.
+# The `xfce4` Arch group is the session kit and `xfce4-goodies` is the extras
+# group, so the full tier is a group seed while core is spelled out for control.
+
+[profile]
+id = "xfce"
+name = "Xfce"
+desktop_token = "XFCE"
+description = "Lightweight GTK desktop with Thunar and the Xfce panel."
+session_files = ["/usr/share/xsessions/xfce.desktop"]
+display_managers = ["lightdm", "sddm", "lxdm"]
+
+[packages.arch]
+core = [
+  "exo",
+  "garcon",
+  "thunar",
+  "thunar-volman",
+  "tumbler",
+  "xfce4-appfinder",
+  "xfce4-notifyd",
+  "xfce4-panel",
+  "xfce4-power-manager",
+  "xfce4-pulseaudio-plugin",
+  "xfce4-session",
+  "xfce4-settings",
+  "xfce4-terminal",
+  "xfconf",
+  "xfdesktop",
+  "xfwm4",
+  "xdg-desktop-portal-gtk",
+  "xdg-user-dirs",
+]
+recommended = [
+  "mousepad",
+  "ristretto",
+  "xarchiver",
+  "parole",
+  "xfce4-screenshooter",
+  "xfce4-taskmanager",
+]
+full = ["xfce4-goodies"]
+
+# Debian/Ubuntu names. `xfce4` is a metapackage there, not a group.
+[packages.apt]
+core = [
+  "xfce4",
+  "xfce4-session",
+  "xfwm4",
+  "xfdesktop4",
+  "xfce4-panel",
+  "xfce4-settings",
+  "xfconf",
+  "thunar",
+  "thunar-volman",
+  "tumbler",
+  "xfce4-terminal",
+  "xfce4-notifyd",
+  "xfce4-pulseaudio-plugin",
+  "xfce4-power-manager",
+  "xdg-desktop-portal-gtk",
+  "xdg-user-dirs",
+]
+recommended = [
+  "mousepad",
+  "ristretto",
+  "xarchiver",
+  "parole",
+  "xfce4-screenshooter",
+  "xfce4-taskmanager",
+]
+full = ["xfce4-goodies"]
+
+[apps]
+owns = [
+  "thunar.desktop",
+  "org.xfce.mousepad.desktop",
+  "org.xfce.ristretto.desktop",
+  "org.xfce.Parole.desktop",
+  "xfce4-terminal.desktop",
+  "xfce4-screenshooter.desktop",
+  "xarchiver.desktop",
+]
+categories = ["XFCE"]
+
+[apps.defaults]
+"inode/directory" = "thunar.desktop"
+"text/plain" = "org.xfce.mousepad.desktop"
+"image/png" = "org.xfce.ristretto.desktop"
+"image/jpeg" = "org.xfce.ristretto.desktop"
+"audio/mpeg" = "org.xfce.Parole.desktop"
+"application/zip" = "xarchiver.desktop"

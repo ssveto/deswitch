@@ -201,7 +201,34 @@ def test_json_round_trip():
     plan = build_plan(load("gnome"), "recommended", SYSTEM, FakePacman(resolved=("nautilus",)))
     payload = plan.to_json()
     assert payload["plan_version"] == PLAN_VERSION
+    assert payload["package_manager"] == "arch"
     assert Plan.from_json(payload) == plan
+
+
+def test_build_plan_uses_the_backends_package_list():
+    class FakeApt(FakePacman):
+        id = "apt"
+        binary = "apt-get"
+
+    apt = FakeApt(resolved=("thunar",))
+    plan = build_plan(load("xfce"), "core", SYSTEM, apt)
+
+    assert plan.package_manager == "apt"
+    selected = apt.resolve_calls[0]
+    # The apt seeds are the Debian names, not the Arch ones.
+    assert "xfce4" in selected
+    assert "exo" not in selected
+
+
+def test_a_profile_without_a_backend_list_fails_before_resolving():
+    from deswitch.core.profiles import ProfileError
+
+    class FakeApt(FakePacman):
+        id = "apt"
+        binary = "apt-get"
+
+    with pytest.raises(ProfileError, match="no package list for backend"):
+        build_plan(load("hyprland"), "core", SYSTEM, FakeApt())
 
 
 def test_json_rejects_wrong_version():
@@ -253,6 +280,18 @@ def test_json_rejects_wrong_version():
             "tier": "core",
             "display_manager": {"existing": "gdm", "enable": "sddm"},
         },
+        {
+            "plan_version": 1,
+            "profile": "kde",
+            "tier": "core",
+            "package_manager": "zypper",
+        },
+        {
+            "plan_version": 1,
+            "profile": "kde",
+            "tier": "core",
+            "package_manager": True,
+        },
     ],
 )
 def test_json_rejects_hostile_input(payload):
@@ -283,7 +322,7 @@ id = "compositor"
 name = "Compositor"
 desktop_token = "Compositor"
 
-[packages]
+[packages.arch]
 core = ["compositor-bin"]
 recommended = ["launcher"]
 full = ["terminal"]

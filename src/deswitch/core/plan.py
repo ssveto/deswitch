@@ -1,8 +1,9 @@
 """The plan artifact: everything the user approves, resolved before root is asked for.
 
 The helper executes this and makes no decisions. In particular ``packages`` holds
-concrete names from ``pacman -Sp --needed``, never group names, so what was shown
-in the confirmation is exactly what runs.
+concrete names resolved by the backend (``pacman -Sp --needed`` or an apt
+simulation), never group names, so what was shown in the confirmation is exactly
+what runs. ``package_manager`` names the backend that produced those names.
 """
 
 from __future__ import annotations
@@ -15,7 +16,7 @@ from datetime import UTC, datetime
 from deswitch.core.detect import System
 from deswitch.core.dm import DmDecision
 from deswitch.core.dm import decide as decide_dm
-from deswitch.core.pkg.base import PackageManager
+from deswitch.core.pkg.base import KNOWN_BACKENDS, PackageManager
 from deswitch.core.profiles import TIERS, Profile
 from deswitch.core.validation import PACKAGE_RE, PROFILE_RE, UNIT_NAME_RE
 
@@ -53,6 +54,7 @@ class Plan:
     display_manager: DisplayManagerPlan = dataclasses.field(default_factory=DisplayManagerPlan)
     warnings: tuple[str, ...] = ()
     created_at: str = ""
+    package_manager: str = "arch"
 
     @property
     def is_noop(self) -> bool:
@@ -63,6 +65,7 @@ class Plan:
             "plan_version": PLAN_VERSION,
             "profile": self.profile,
             "tier": self.tier,
+            "package_manager": self.package_manager,
             "packages": list(self.packages),
             "previously_present": list(self.previously_present),
             "excluded": list(self.excluded),
@@ -100,6 +103,11 @@ class Plan:
         tier = data.get("tier")
         if tier not in TIERS:
             raise PlanError(f"plan field 'tier' must be one of {', '.join(TIERS)}")
+        package_manager = data.get("package_manager", "arch")
+        if not isinstance(package_manager, str) or package_manager not in KNOWN_BACKENDS:
+            raise PlanError(
+                f"plan field 'package_manager' must be one of {', '.join(KNOWN_BACKENDS)}"
+            )
 
         download_bytes = data.get("download_bytes", 0)
         if not isinstance(download_bytes, int) or isinstance(download_bytes, bool):
@@ -141,6 +149,7 @@ class Plan:
             display_manager=display_manager,
             warnings=strings("warnings"),
             created_at=str(data.get("created_at", "")),
+            package_manager=package_manager,
         )
 
 
@@ -197,10 +206,10 @@ def _display_manager_plan(system: System, decision: DmDecision) -> DisplayManage
     )
 
 
-def _plan_warnings(profile: Profile, system: System) -> tuple[str, ...]:
+def _plan_warnings(profile: Profile, system: System, backend: str) -> tuple[str, ...]:
     warnings: list[str] = []
     compositor = not profile.display_managers
-    provides_polkit = any("polkit" in name for name in profile.all_packages)
+    provides_polkit = any("polkit" in name for name in profile.all_packages(backend))
     if compositor and system.polkit_agent is None and not provides_polkit:
         warnings.append(
             "no polkit agent detected; graphical authentication will fail until one "
@@ -223,7 +232,7 @@ def build_plan(
     dm_request: str = "auto",
     now: datetime | None = None,
 ) -> Plan:
-    requested = profile.packages_for(tier)
+    requested = profile.packages_for(tier, package_manager.id)
     expanded = expand_groups(requested, package_manager.groups())
     decision = decide_dm(profile, system, package_manager, request=dm_request)
     selected = tuple(
@@ -254,6 +263,7 @@ def build_plan(
         download_bytes=resolved.download_bytes,
         snapshot=_snapshot_plan(system),
         display_manager=_display_manager_plan(system, decision),
-        warnings=_plan_warnings(profile, system),
+        warnings=_plan_warnings(profile, system, package_manager.id),
         created_at=stamp,
+        package_manager=package_manager.id,
     )

@@ -1,0 +1,333 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>deswitch — 01 slate console</title>
+<!--
+  QSS-feasible study. Every colour maps 1:1 to a QSS declaration; spacing comes
+  from QVBoxLayout/QHBoxLayout margins, not CSS box model tricks. No shadows,
+  no transitions, no letter-spacing: QSS has none of those.
+-->
+<style>
+  :root {
+    --page: #12121c;
+    --bg: #1e1e2e;
+    --panel: #282839;
+    --panel-2: #2f3349;
+    --line: #36364f;
+    --text: #cdd6f4;
+    --muted: #9399b2;
+    --faint: #7f849c;
+    --accent: #89b4fa;
+    --ok: #a6e3a1;
+    --warn: #f9e2af;
+    --bad: #f38ba8;
+  }
+
+  * { box-sizing: border-box; }
+
+  body {
+    margin: 0;
+    padding: 24px;
+    background: var(--page);
+    color: var(--text);
+    font-family: Cantarell, "Noto Sans", "DejaVu Sans", system-ui, sans-serif;
+    font-size: 14px;
+    line-height: 1.45;
+  }
+
+  .app {
+    width: 1000px;
+    margin: 0 auto;
+    background: var(--bg);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    padding: 22px 24px 0;
+  }
+
+  /* header */
+  .topbar {
+    display: flex;
+    align-items: center;
+    gap: 18px;
+    padding-bottom: 16px;
+    border-bottom: 1px solid var(--line);
+  }
+  .os-name { font-size: 19px; font-weight: 600; }
+  .os-meta { font-size: 12px; color: var(--muted); }
+  .facts { margin-left: auto; display: flex; }
+  .fact { padding: 0 16px; border-left: 1px solid var(--line); }
+  .fact:first-child { border-left: 0; }
+  .k { display: block; font-size: 10.5px; color: var(--faint); }
+  .v { display: block; font-size: 12.5px; }
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 11.5px;
+    padding: 5px 11px;
+    border-radius: 999px;
+    border: 1px solid #3f5f4a;
+    background: #24332c;
+    color: var(--ok);
+  }
+  .dot { width: 6px; height: 6px; border-radius: 999px; background: var(--ok); }
+
+  /* sections */
+  h2 {
+    margin: 22px 0 10px;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--muted);
+  }
+  h2 .count { font-weight: 400; color: #6c7086; margin-left: 6px; }
+
+  .list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+  .row {
+    display: flex;
+    align-items: center;
+    gap: 13px;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 12px 16px;
+  }
+  .badge {
+    width: 34px; height: 34px;
+    border-radius: 8px;
+    background: #313244;
+    color: var(--accent);
+    display: grid; place-items: center;
+    font-size: 13px; font-weight: 700;
+  }
+  .who { display: flex; flex-direction: column; gap: 1px; }
+  .name { font-size: 14px; font-weight: 600; }
+  .meta { font-size: 11.5px; color: var(--muted); }
+  .meta.bad { color: var(--warn); }
+  .spacer { flex: 1; }
+  .chip {
+    font-size: 10.5px;
+    color: var(--ok);
+    border: 1px solid #3f5f4a;
+    background: #24332c;
+    border-radius: 999px;
+    padding: 3px 9px;
+  }
+
+  /* buttons */
+  button {
+    font: inherit;
+    font-size: 13px;
+    cursor: pointer;
+    border-radius: 6px;
+    padding: 7px 13px;
+    background: transparent;
+    border: 1px solid transparent;
+    color: var(--muted);
+  }
+  button:hover { color: var(--text); border-color: var(--line); background: #313244; }
+  button:disabled { color: #585b70; cursor: default; }
+  button:disabled:hover { border-color: transparent; background: transparent; }
+  .danger:hover { color: var(--bad); border-color: #4a2f3a; background: #33232b; }
+  .primary {
+    background: var(--accent);
+    border: 1px solid var(--accent);
+    color: #1e1e2e;
+    font-weight: 600;
+    padding: 8px 18px;
+  }
+  .primary:hover { background: #a3c6fb; border-color: #a3c6fb; color: #1e1e2e; }
+  .ghost { border: 1px solid var(--line); background: #2b2b3f; }
+
+  /* available decks */
+  .decks { display: flex; gap: 10px; }
+  .deck {
+    flex: 1;
+    text-align: left;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 12px 14px 13px;
+    color: var(--text);
+  }
+  .deck:hover { border-color: #4a4a68; background: #2b2b40; color: var(--text); }
+  .deck-top { display: flex; align-items: center; gap: 8px; }
+  .radio { width: 12px; height: 12px; border-radius: 999px; border: 1px solid #5a5a78; }
+  .dname { font-size: 13.5px; font-weight: 600; }
+  .ddesc { font-size: 11.5px; color: var(--muted); line-height: 1.4; min-height: 32px; }
+  .dmeta { font-size: 10.5px; color: var(--faint); }
+  .deck.selected { border-color: var(--accent); background: var(--panel-2); }
+  .deck.selected .radio { border: 4px solid var(--accent); }
+  .deck.selected .dmeta { color: var(--accent); }
+
+  /* review */
+  .review {
+    margin-top: 12px;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 15px 18px 16px;
+  }
+  .review-head { display: flex; align-items: baseline; gap: 10px; }
+  h3 { margin: 0; font-size: 15px; font-weight: 600; }
+  .review-head .sub { font-size: 11.5px; color: var(--muted); }
+  .tiers { display: flex; gap: 6px; margin: 11px 0 13px; }
+  .tier {
+    font-size: 11.5px;
+    color: var(--muted);
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    padding: 4px 11px;
+    background: #232333;
+  }
+  .tier.on { background: #2e3a52; border-color: #4c6ea8; color: #dce7ff; }
+  .grid {
+    display: grid;
+    grid-template-columns: 170px 1fr;
+    gap: 7px 16px;
+    font-size: 12.5px;
+  }
+  dt { color: var(--muted); }
+  dd { margin: 0; }
+  dd.warn { color: var(--warn); }
+  .actions {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin-top: 14px;
+    padding-top: 14px;
+    border-top: 1px solid var(--line);
+  }
+  .check { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); }
+  .box {
+    width: 14px; height: 14px;
+    border-radius: 3px;
+    border: 1px solid #5a5a78;
+    background: #1e1e2e;
+    color: #1e1e2e;
+    font-size: 10px;
+    display: grid; place-items: center;
+  }
+  .box.on { background: var(--accent); border-color: var(--accent); color: #1e1e2e; }
+
+  /* footer */
+  .footer {
+    display: flex;
+    align-items: center;
+    gap: 18px;
+    margin-top: 16px;
+    padding: 12px 0 14px;
+    border-top: 1px solid var(--line);
+    font-size: 11.5px;
+    color: var(--faint);
+  }
+  .footer a { color: var(--faint); text-decoration: none; }
+  .footer a:hover { color: var(--accent); }
+  .footer .right { margin-left: auto; display: flex; align-items: center; gap: 7px; }
+</style>
+</head>
+<body>
+<main class="app">
+
+  <header class="topbar">
+    <div>
+      <div class="os-name">EndeavourOS</div>
+      <div class="os-meta">Arch family · kernel 6.17.7 · LXQt session available</div>
+    </div>
+    <div class="facts">
+      <div class="fact"><span class="k">User</span><span class="v">sveto</span></div>
+      <div class="fact"><span class="k">Host</span><span class="v">thinkpad</span></div>
+      <div class="fact"><span class="k">Session</span><span class="v">Hyprland</span></div>
+      <div class="fact"><span class="k">Login</span><span class="v">SDDM</span></div>
+    </div>
+    <span class="pill"><span class="dot"></span>pkexec ready</span>
+  </header>
+
+  <h2>Installed environments <span class="count">2</span></h2>
+  <ul class="list">
+    <li class="row">
+      <div class="badge">K</div>
+      <div class="who">
+        <span class="name">KDE Plasma</span>
+        <span class="meta">16 packages · installed 3 days ago · Plasma 6.4</span>
+      </div>
+      <span class="spacer"></span>
+      <span class="chip">Current session</span>
+      <button disabled>Delete</button>
+    </li>
+    <li class="row">
+      <div class="badge">G</div>
+      <div class="who">
+        <span class="name">GNOME</span>
+        <span class="meta bad">42 packages · installed 12 Nov 2026 · 1 package missing</span>
+      </div>
+      <span class="spacer"></span>
+      <button class="danger">Delete</button>
+    </li>
+  </ul>
+
+  <h2>Available <span class="count">core tier</span></h2>
+  <div class="decks">
+    <button class="deck">
+      <span class="deck-top"><span class="radio"></span><span class="dname">KDE Plasma</span></span>
+      <span class="ddesc">Plasma 6 desktop with KWin and the core KDE apps.</span>
+      <span class="dmeta">16 packages · installed</span>
+    </button>
+    <button class="deck">
+      <span class="deck-top"><span class="radio"></span><span class="dname">GNOME</span></span>
+      <span class="ddesc">GNOME Shell with the GNOME app set, no GDM.</span>
+      <span class="dmeta">38 packages · installed</span>
+    </button>
+    <button class="deck selected">
+      <span class="deck-top"><span class="radio"></span><span class="dname">Hyprland</span></span>
+      <span class="ddesc">Tiling Wayland compositor with portals and a polkit agent.</span>
+      <span class="dmeta">23 packages · selected</span>
+    </button>
+    <button class="deck">
+      <span class="deck-top"><span class="radio"></span><span class="dname">niri</span></span>
+      <span class="ddesc">Scrollable tiling compositor, minimal and keyboard-first.</span>
+      <span class="dmeta">19 packages</span>
+    </button>
+  </div>
+
+  <section class="review">
+    <div class="review-head">
+      <h3>Install Hyprland</h3>
+      <span class="sub">core tier · 23 packages · 148.2 MiB download</span>
+    </div>
+
+    <div class="tiers">
+      <span class="tier on">core</span>
+      <span class="tier">recommended</span>
+      <span class="tier">full</span>
+    </div>
+
+    <dl class="grid">
+      <dt>Session</dt><dd>not present yet</dd>
+      <dt>Snapshot</dt><dd>snapper (config root), automatic</dd>
+      <dt>Display manager</dt><dd>SDDM kept, never changed</dd>
+      <dt>Warning</dt><dd class="warn">hyprpolkitagent will be installed for authentication</dd>
+    </dl>
+
+    <div class="actions">
+      <span class="check"><span class="box on">✓</span>Take a pre-install snapshot</span>
+      <span class="spacer"></span>
+      <button class="ghost">Resolve plan</button>
+      <button class="primary">Install</button>
+    </div>
+  </section>
+
+  <footer class="footer">
+    <span>deswitch 0.1.0</span>
+    <a href="#">Sync app visibility</a>
+    <a href="#">Probe launchers</a>
+    <span class="right"><span class="dot"></span>polkit agent running</span>
+  </footer>
+
+</main>
+</body>
+</html>

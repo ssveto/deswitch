@@ -1,9 +1,11 @@
 """Desktop-environment profiles: which packages, which app entries, which defaults.
 
-Profiles are data (bundled TOML), never code. Package names are *seeds*: the
-planner resolves them against the real package manager before anything is
+Profiles are data (bundled TOML), never code. Package names are *seeds* and are
+grouped by backend (``[packages.arch]``, ``[packages.apt]``): the planner
+resolves them against the running system's package manager before anything is
 installed, so a stale name surfaces as an error in the dry-run rather than in
-the middle of a transaction.
+the middle of a transaction. A profile without a list for the active backend
+fails before root is asked for.
 """
 
 from __future__ import annotations
@@ -14,6 +16,7 @@ from dataclasses import dataclass, field
 from importlib import resources
 
 from deswitch.core.validation import (
+    PROFILE_RE,
     ValidationError,
     validate_apps,
     validate_packages,
@@ -42,21 +45,32 @@ class Profile:
     desktop_token: str
     session_files: tuple[str, ...]
     display_managers: tuple[str, ...]
-    packages: Mapping[str, tuple[str, ...]]
+    packages: Mapping[str, Mapping[str, tuple[str, ...]]]
+    description: str = ""
     apps: AppRules = field(default_factory=AppRules)
 
-    def packages_for(self, tier: str) -> tuple[str, ...]:
-        """Tiers are cumulative: core ⊂ recommended ⊂ full."""
+    @property
+    def backends(self) -> tuple[str, ...]:
+        """Package-manager backends this profile has package names for."""
+        return tuple(sorted(self.packages))
+
+    def packages_for(self, tier: str, backend: str = "arch") -> tuple[str, ...]:
+        """Tiers are cumulative: core ⊂ recommended ⊂ full, per backend."""
         if tier not in TIERS:
             raise ValueError(f"unknown tier {tier!r}; expected one of {', '.join(TIERS)}")
+        tiers = self.packages.get(backend)
+        if tiers is None:
+            raise ProfileError(
+                f"profile {self.id!r} has no package list for backend {backend!r} "
+                f"(known: {', '.join(self.backends)})"
+            )
         selected: list[str] = []
         for name in TIERS[: TIERS.index(tier) + 1]:
-            selected.extend(self.packages.get(name, ()))
+            selected.extend(tiers.get(name, ()))
         return tuple(dict.fromkeys(selected))
 
-    @property
-    def all_packages(self) -> tuple[str, ...]:
-        return self.packages_for("full")
+    def all_packages(self, backend: str = "arch") -> tuple[str, ...]:
+        return self.packages_for("full", backend)
 
 
 def _as_tuple(value: object, source: str, key: str) -> tuple[str, ...]:
@@ -81,17 +95,28 @@ def parse(raw: Mapping[str, object], source: str = "<memory>") -> Profile:
     packages_raw = raw.get("packages") or {}
     if not isinstance(packages_raw, Mapping):
         raise ProfileError(f"{source}: [packages] must be a table")
+    if not packages_raw:
+        raise ProfileError(f"{source}: missing [packages.<backend>] table")
 
-    packages: dict[str, tuple[str, ...]] = {}
-    for tier in TIERS:
-        names = _as_tuple(packages_raw.get(tier), source, f"packages.{tier}")
-        if not names:
-            raise ProfileError(f"{source}: packages.{tier} must not be empty")
-        packages[tier] = names
-    try:
-        validate_packages(packages, source=source)
-    except ValidationError as exc:
-        raise ProfileError(str(exc)) from exc
+    packages: dict[str, dict[str, tuple[str, ...]]] = {}
+    for backend, raw_tiers in packages_raw.items():
+        if not isinstance(backend, str) or not PROFILE_RE.fullmatch(backend):
+            raise ProfileError(
+                f"{source}: package backend {backend!r} must match {PROFILE_RE.pattern}"
+            )
+        if not isinstance(raw_tiers, Mapping):
+            raise ProfileError(f"{source}: packages.{backend} must be a table")
+        tiers: dict[str, tuple[str, ...]] = {}
+        for tier in TIERS:
+            names = _as_tuple(raw_tiers.get(tier), source, f"packages.{backend}.{tier}")
+            if not names:
+                raise ProfileError(f"{source}: packages.{backend}.{tier} must not be empty")
+            tiers[tier] = names
+        try:
+            validate_packages(tiers, source=f"{source} [packages.{backend}]")
+        except ValidationError as exc:
+            raise ProfileError(str(exc)) from exc
+        packages[backend] = tiers
 
     apps_raw = raw.get("apps") or {}
     if not isinstance(apps_raw, Mapping):
@@ -103,6 +128,9 @@ def parse(raw: Mapping[str, object], source: str = "<memory>") -> Profile:
     profile_id = required("id")
     profile_name = required("name")
     desktop_token = required("desktop_token")
+    description = profile_raw.get("description", "")
+    if not isinstance(description, str):
+        raise ProfileError(f"{source}: [profile] description must be a string")
     session_files = _as_tuple(
         profile_raw.get("session_files"), source, "profile.session_files"
     )
@@ -118,6 +146,7 @@ def parse(raw: Mapping[str, object], source: str = "<memory>") -> Profile:
             desktop_token=desktop_token,
             session_files=session_files,
             display_managers=display_managers,
+            description=description,
             source=source,
         )
         validate_apps(owns, defaults, source=source)
@@ -131,6 +160,7 @@ def parse(raw: Mapping[str, object], source: str = "<memory>") -> Profile:
         session_files=session_files,
         display_managers=display_managers,
         packages=packages,
+        description=description,
         apps=AppRules(
             owns=owns,
             categories=_as_tuple(apps_raw.get("categories"), source, "apps.categories"),

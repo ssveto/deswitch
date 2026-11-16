@@ -29,7 +29,16 @@ def fields(**overrides):
 
 def test_every_bundled_profile_passes_validation():
     profiles = load_all()
-    assert set(profiles) == {"kde", "gnome", "hyprland", "niri"}
+    assert set(profiles) == {
+        "kde",
+        "gnome",
+        "hyprland",
+        "niri",
+        "xfce",
+        "lxqt",
+        "cinnamon",
+        "sway",
+    }
     for profile in profiles.values():
         validate_profile_fields(
             profile_id=profile.id,
@@ -40,7 +49,8 @@ def test_every_bundled_profile_passes_validation():
             source=profile.id,
         )
         validate_apps(profile.apps.owns, profile.apps.defaults, source=profile.id)
-        validate_packages(profile.packages, source=profile.id)
+        for backend, tiers in profile.packages.items():
+            validate_packages(tiers, source=f"{profile.id}:{backend}")
 
 
 def test_bundled_app_defaults_are_well_formed():

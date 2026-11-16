@@ -1,8 +1,8 @@
 """Execute a plan. The only place in deswitch that changes the system.
 
-Order matters: the state file is written with ``in_progress`` *before* pacman runs,
-so a killed process is visible on the next start. A clean pacman failure is
-recorded as ``incomplete``; a SIGKILL naturally leaves ``in_progress``.
+Order matters: the state file is written with ``in_progress`` *before* the
+package manager runs, so a killed process is visible on the next start. A clean
+failure is recorded as ``incomplete``; a SIGKILL naturally leaves ``in_progress``.
 """
 
 from __future__ import annotations
@@ -13,7 +13,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from deswitch.core.detect import DISPLAY_MANAGER_UNIT
-from deswitch.core.pkg.arch import Pacman
+from deswitch.core.pkg import manager_by_id
+from deswitch.core.pkg.base import PackageManager
 from deswitch.core.plan import DisplayManagerPlan, Plan, SnapshotPlan
 from deswitch.helper.events import Emitter, null_emitter
 from deswitch.helper.exec import Executor, SubprocessExecutor
@@ -37,7 +38,7 @@ class Applier:
         *,
         emit: Emitter | None = None,
         executor: Executor | None = None,
-        package_manager: Pacman | None = None,
+        package_manager: PackageManager | None = None,
         state_path: Path = STATE_PATH,
         log_dir: Path = LOG_DIR,
         lock_path: Path = LOCK_PATH,
@@ -47,7 +48,7 @@ class Applier:
     ) -> None:
         self.plan = plan
         self.executor: Executor = executor or SubprocessExecutor()
-        self.package_manager = package_manager or Pacman()
+        self.package_manager = package_manager or manager_by_id(plan.package_manager)
         self.state_path = state_path
         self.lock_path = lock_path
         self.dm_unit_path = dm_unit_path
@@ -94,8 +95,8 @@ class Applier:
     # -- steps -------------------------------------------------------------
 
     def _execute(self) -> int:
-        # Re-check before the snapshot and pacman: a display manager may have
-        # appeared while the user was reading the confirmation prompt.
+        # Re-check before the snapshot and the transaction: a display manager may
+        # have appeared while the user was reading the confirmation prompt.
         conflict = self._display_manager_conflict()
         if conflict is not None:
             return self._reject_display_manager(conflict)
@@ -216,15 +217,17 @@ class Applier:
                 "total": len(self.plan.packages),
             }
         )
-        code = self.executor.run(argv, self._on_pacman_line)
+        code = self.executor.run(argv, self._on_install_line)
         if code != EXIT_OK:
-            detail = self._last_error or f"pacman exited {code}"
-            self.journal.record({"event": "error", "code": "pacman_failed", "detail": detail})
+            detail = self._last_error or f"{self.package_manager.binary} exited {code}"
+            self.journal.record(
+                {"event": "error", "code": "package_manager_failed", "detail": detail}
+            )
             return EXIT_FAILED
         self.journal.record({"event": "phase", "name": "install", "state": "ok"})
         return EXIT_OK
 
-    def _on_pacman_line(self, line: str) -> None:
+    def _on_install_line(self, line: str) -> None:
         self.journal.trace(line)
         match = PKG_RE.match(line)
         if match:
@@ -241,7 +244,9 @@ class Applier:
             return
         if line.startswith("error:"):
             self._last_error = line
-            self.journal.record({"event": "error", "code": "pacman_output", "detail": line})
+            self.journal.record(
+                {"event": "error", "code": "package_manager_output", "detail": line}
+            )
             return
         if line.strip():
             self.journal.record({"event": "log", "line": line})

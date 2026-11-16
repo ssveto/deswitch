@@ -6,13 +6,14 @@
 id = "kde"
 name = "KDE Plasma"
 desktop_token = "KDE"
+description = "Plasma 6 desktop with KWin and the core KDE apps."
 session_files = [
   "/usr/share/wayland-sessions/plasma.desktop",
   "/usr/share/xsessions/plasma.desktop",
 ]
 display_managers = ["sddm"]
 
-[packages]
+[packages.arch]
 core = [
   "plasma-desktop",
   "plasma-workspace",
@@ -48,6 +49,41 @@ recommended = [
 ]
 # Group names, expanded by pacman. kde-applications alone is ~200 packages.
 full = ["plasma", "kde-applications"]
+
+# Debian/Ubuntu names. ``kde-full`` is the closest equivalent of the two Arch
+# groups; every seed is still resolved against the real indexes before install,
+# so a name that moved between releases fails in the dry-run.
+[packages.apt]
+core = [
+  "plasma-desktop",
+  "plasma-workspace",
+  "plasma-integration",
+  "kscreen",
+  "plasma-pa",
+  "powerdevil",
+  "plasma-nm",
+  "polkit-kde-agent-1",
+  "xdg-desktop-portal-kde",
+  "kde-config-gtk-style",
+  "breeze",
+  "systemsettings",
+  "kde-cli-tools",
+]
+recommended = [
+  "dolphin",
+  "konsole",
+  "kate",
+  "ark",
+  "gwenview",
+  "okular",
+  "kcalc",
+  "plasma-systemmonitor",
+  "kwalletmanager",
+  "kmenuedit",
+  "bluedevil",
+  "print-manager",
+]
+full = ["kde-full"]
 
 [apps]
 owns = [

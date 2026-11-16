@@ -95,7 +95,7 @@ def test_removal_rows_and_payload():
     assert rows["Profile"] == "kde (tier core, status complete)"
     assert rows["Would remove"] == "2 packages"
     assert "1 shared with another profile" in rows["Kept"]
-    assert rows["Orphans"].startswith("2 (pacman -s removes them too)")
+    assert rows["Orphans"].startswith("2 (the package manager removes them too)")
 
     assert present.removal_payload(REMOVAL) == {
         "plan_version": 1,
@@ -203,3 +203,92 @@ def test_describe_progress_covers_every_phase():
     ok = Progress()
     ok.apply(Event("done", {"exit": 0}))
     assert present.describe_progress(ok) == "Finished"
+
+
+# -- header, installed rows, review ---------------------------------------
+
+import datetime as dt  # noqa: E402
+
+NOW = dt.datetime(2026, 11, 16, 12, 0, tzinfo=dt.UTC)
+
+
+def test_human_age_turns_iso_stamps_into_readable_text():
+    assert present.human_age("2026-11-16T01:00:00Z", now=NOW) == "today"
+    assert present.human_age("2026-11-15T23:00:00Z", now=NOW) == "yesterday"
+    assert present.human_age("2026-11-13T20:00:00Z", now=NOW) == "3 days ago"
+    assert present.human_age("2026-10-17T20:00:00Z", now=NOW) == "17 Oct 2026"
+    assert present.human_age("", now=NOW) == ""
+    assert present.human_age("not a stamp", now=NOW) == ""
+
+
+def test_is_current_desktop_reads_the_colon_separated_list():
+    assert present.is_current_desktop("KDE", "KDE") is True
+    assert present.is_current_desktop("KDE:Plasma", "KDE") is True
+    assert present.is_current_desktop("GNOME", "KDE") is False
+    assert present.is_current_desktop("kde", "KDE") is True
+    assert present.is_current_desktop("", "KDE") is False
+
+
+def test_installed_view_reports_packages_age_drift_and_delete_state():
+    row = {
+        "id": "kde",
+        "name": "KDE Plasma",
+        "status": "complete",
+        "added": 16,
+        "drift": [],
+        "installed_at": "2026-11-13T20:00:00Z",
+    }
+
+    view = present.installed_view(row, current=False, now=NOW)
+    assert view["name"] == "KDE Plasma"
+    assert view["meta"] == "16 packages · installed 3 days ago"
+    assert view["warn"] == ""
+    assert view["current"] is False
+    assert view["can_remove"] is True
+
+    current = present.installed_view(row, current=True, now=NOW)
+    assert current["can_remove"] is False
+
+    drifted = present.installed_view(
+        {**row, "added": 1, "drift": ["nautilus"]}, current=False, now=NOW
+    )
+    assert drifted["meta"].startswith("1 package ·")
+    assert drifted["warn"] == "1 package missing"
+
+
+def test_installed_view_tolerates_a_removed_entry():
+    view = present.installed_view({"id": "kde", "status": "removed"}, current=False, now=NOW)
+    assert view["can_remove"] is False
+    assert view["meta"] == ""
+
+
+def test_plan_summary_carries_tier_packages_and_size():
+    assert present.plan_summary(PLAN) == "core tier · 3 packages · 1.5 GiB download"
+    assert present.plan_summary({**PLAN, "download_bytes": 0}) == "core tier · 3 packages"
+    assert present.plan_summary({}) == "? tier · 0 packages"
+
+
+def test_review_rows_skip_the_plan_title_and_mark_warnings():
+    rows = present.review_rows(PLAN, session=False)
+
+    assert [label for label, _value, _warn in rows] == [
+        "Session",
+        "Snapshot",
+        "Display manager",
+        "Excluded",
+        "Warning",
+    ]
+    assert rows[0][1] == "not present yet"
+    assert rows[-1][2] is True
+    assert rows[1][2] is False
+
+
+def test_review_rows_without_a_session_leave_it_out():
+    labels = [label for label, _value, _warn in present.review_rows(PLAN)]
+    assert "Session" not in labels
+    assert "Snapshot" in labels
+
+
+def test_deck_meta_names_the_tier_and_install_state():
+    assert present.deck_meta("recommended", installed=False) == "recommended tier"
+    assert present.deck_meta("recommended", installed=True) == "recommended tier · installed"

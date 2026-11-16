@@ -7,13 +7,14 @@
 id = "hyprland"
 name = "Hyprland"
 desktop_token = "Hyprland"
+description = "Tiling compositor with portals and a polkit agent."
 session_files = [
   "/usr/share/wayland-sessions/hyprland.desktop",
   "/usr/share/wayland-sessions/hyprland-uwsm.desktop",
 ]
 display_managers = []
 
-[packages]
+[packages.arch]
 core = [
   "hyprland",
   "xdg-desktop-portal-hyprland",

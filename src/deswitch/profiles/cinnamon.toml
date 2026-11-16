@@ -1,0 +1,81 @@
+# Cinnamon.
+# No Arch group exists for Cinnamon, so the core packages are listed one by one.
+# X11 only: Cinnamon's Wayland session is still experimental.
+
+[profile]
+id = "cinnamon"
+name = "Cinnamon"
+desktop_token = "X-Cinnamon"
+description = "Traditional GTK desktop with Nemo and the Cinnamon panel."
+session_files = ["/usr/share/xsessions/cinnamon.desktop"]
+display_managers = ["lightdm", "gdm", "sddm"]
+
+[packages.arch]
+core = [
+  "cinnamon",
+  "cinnamon-control-center",
+  "cinnamon-menus",
+  "cinnamon-session",
+  "cinnamon-settings-daemon",
+  "cinnamon-translations",
+  "muffin",
+  "nemo",
+  "xdg-desktop-portal-gtk",
+  "xdg-user-dirs",
+]
+recommended = [
+  "gnome-terminal",
+  "gnome-text-editor",
+  "gnome-system-monitor",
+  "gnome-calculator",
+  "gnome-disk-utility",
+  "file-roller",
+  "evince",
+]
+full = ["xed", "engrampa", "nemo-fileroller", "nemo-share"]
+
+# Debian/Ubuntu names. `cinnamon-desktop-environment` is the distro's own
+# metapackage; xed and nemo-share are not packaged there, gedit replaces xed.
+[packages.apt]
+core = [
+  "cinnamon",
+  "cinnamon-control-center",
+  "cinnamon-session",
+  "cinnamon-settings-daemon",
+  "muffin",
+  "nemo",
+  "xdg-desktop-portal-gtk",
+  "xdg-user-dirs",
+]
+recommended = [
+  "gnome-terminal",
+  "gnome-text-editor",
+  "gnome-system-monitor",
+  "gnome-calculator",
+  "gnome-disk-utility",
+  "file-roller",
+  "evince",
+]
+full = ["cinnamon-desktop-environment", "engrampa", "nemo-fileroller", "gedit"]
+
+[apps]
+owns = [
+  "nemo.desktop",
+  "org.x.editor.desktop",
+  "engrampa.desktop",
+  "org.gnome.Terminal.desktop",
+  "org.gnome.TextEditor.desktop",
+  "cinnamon-settings.desktop",
+  "org.gnome.SystemMonitor.desktop",
+  "org.gnome.Calculator.desktop",
+  "org.gnome.DiskUtility.desktop",
+  "org.gnome.FileRoller.desktop",
+  "org.gnome.Evince.desktop",
+]
+categories = ["X-Cinnamon"]
+
+[apps.defaults]
+"inode/directory" = "nemo.desktop"
+"text/plain" = "org.gnome.TextEditor.desktop"
+"application/pdf" = "org.gnome.Evince.desktop"
+"application/zip" = "engrampa.desktop"

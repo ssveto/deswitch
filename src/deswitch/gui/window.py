@@ -1,11 +1,14 @@
-"""The main window: plan, confirm, apply, remove, refresh app visibility.
+"""The main window: one page, four sections, no tabs.
 
-The window owns no policy. Plans and removal previews come from the CLI as JSON,
-privileged work runs in ``pkexec deswitch-helper`` under a ``QProcess``, and all
-presentation logic lives in :mod:`deswitch.gui.present`. Nothing here blocks the
-UI thread: even ``status`` is a child process. The one core call made directly is
-``load_all()``, which reads a few KiB of bundled TOML to populate the profile
-list before the first subprocess returns.
+Header (what deswitch sees), installed environments with a delete action, the
+row of bundled environments, and the review for the selected one. The look is
+``docs/mockups/04-mono.html`` applied through :mod:`deswitch.gui.style`.
+
+The window still owns no policy. Plans, status, removal previews and app
+visibility come from the CLI as JSON; privileged work runs in
+``pkexec deswitch-helper`` under a ``QProcess``; presentation strings live in
+:mod:`deswitch.gui.present`. The one core call made on the UI thread is
+``load_all()``, which reads a few KiB of bundled TOML.
 """
 
 from __future__ import annotations
@@ -14,11 +17,15 @@ import sys
 from collections.abc import Mapping, Sequence
 
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QButtonGroup,
     QCheckBox,
-    QComboBox,
+    QDialog,
     QFormLayout,
-    QGroupBox,
+    QFrame,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QListWidget,
@@ -27,7 +34,8 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
-    QTabWidget,
+    QScrollArea,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -36,43 +44,64 @@ from deswitch import commands
 from deswitch.core.events import Event, Progress
 from deswitch.core.pkg import human_bytes
 from deswitch.core.profiles import DEFAULT_TIER, TIERS, Profile, ProfileError, load_all
-from deswitch.gui import present
+from deswitch.gui import present, style
 from deswitch.gui.process import CliProcess, HelperProcess
 
+# -- small widget helpers --------------------------------------------------
 
-def _value_label(text: str) -> QLabel:
+
+def _label(text: str = "", name: str = "", *, wrap: bool = False) -> QLabel:
     label = QLabel(text)
-    label.setWordWrap(True)
+    label.setTextFormat(Qt.PlainText)
+    label.setWordWrap(wrap)
+    if name:
+        label.setObjectName(name)
+    return label
+
+
+def _value_label(text: str, name: str = "fieldValue") -> QLabel:
+    label = _label(text, name, wrap=True)
     label.setTextInteractionFlags(Qt.TextSelectableByMouse)
     return label
 
 
-def _clear_form(layout: QFormLayout) -> None:
+def _clear_layout(layout) -> None:
     while layout.count():
         item = layout.takeAt(0)
-        widget = item.widget()
-        if widget is not None:
-            widget.deleteLater()
+        child = item.widget()
+        if child is not None:
+            child.setParent(None)
+            child.deleteLater()
+        elif item.layout() is not None:
+            _clear_layout(item.layout())
 
 
-class RowPanel(QGroupBox):
-    """A read-only key/value panel rebuilt from a list of rows."""
+def _fill_form(form: QFormLayout, rows: Sequence[tuple[str, str, bool]]) -> None:
+    while form.count():
+        item = form.takeAt(0)
+        child = item.widget()
+        if child is not None:
+            child.setParent(None)
+            child.deleteLater()
+    for key, value, warn in rows:
+        name = "fieldWarn" if warn else "fieldValue"
+        form.addRow(_label(key, "fieldLabel"), _value_label(value, name))
 
-    def __init__(self, title: str, parent: QWidget | None = None) -> None:
-        super().__init__(title, parent)
-        self._form = QFormLayout(self)
-        self._form.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
 
-    def show_rows(self, rows: Sequence[tuple[str, str]], empty: str = "Nothing to show.") -> None:
-        _clear_form(self._form)
-        if not rows:
-            self._form.addRow(_value_label(empty))
-            return
-        for label, value in rows:
-            self._form.addRow(QLabel(label), _value_label(value))
+def _section(title: str) -> tuple[QWidget, QLabel]:
+    row = QWidget()
+    layout = QHBoxLayout(row)
+    layout.setContentsMargins(0, 0, 0, 0)
+    layout.setSpacing(6)
+    heading = _label(title, "sectionTitle")
+    count = _label("", "sectionCount")
+    layout.addWidget(heading)
+    layout.addWidget(count)
+    layout.addStretch(1)
+    return row, count
 
-    def clear(self) -> None:
-        _clear_form(self._form)
+
+# -- pieces ----------------------------------------------------------------
 
 
 class ProgressPanel(QWidget):
@@ -80,22 +109,29 @@ class ProgressPanel(QWidget):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.phase = QLabel("")
+        self.phase = _label("", "phaseLabel")
         self.bar = QProgressBar()
         self.bar.setRange(0, 100)
         self.bar.setValue(0)
+        self.bar.setTextVisible(False)
         self.log = QPlainTextEdit()
+        self.log.setObjectName("log")
         self.log.setReadOnly(True)
         self.log.setMaximumBlockCount(500)
+        self.log.setMinimumHeight(90)
+        self.log.setMaximumHeight(180)
         self.cancel_button = QPushButton("Cancel")
         self.cancel_button.setEnabled(False)
 
         buttons = QHBoxLayout()
+        buttons.setContentsMargins(0, 0, 0, 0)
         buttons.addWidget(self.phase)
         buttons.addStretch(1)
         buttons.addWidget(self.cancel_button)
 
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(8)
         layout.addWidget(self.bar)
         layout.addLayout(buttons)
         layout.addWidget(self.log)
@@ -122,27 +158,187 @@ class ProgressPanel(QWidget):
         self.phase.setText(present.describe_progress(progress))
 
 
+class DeckCard(QPushButton):
+    """A checkable card for one profile.
+
+    A ``QPushButton`` keeps the ``:checked`` styling and the button semantics
+    (Space/Enter, focus), while child labels carry the typography. The labels
+    are transparent for mouse events so the whole card stays clickable.
+    """
+
+    def __init__(self, profile: Profile, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.profile_id = profile.id
+        self.setObjectName("deck")
+        self.setCheckable(True)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+
+        self.name_label = _label(profile.name, "deckName")
+        self.desc_label = _label(profile.description, "deckDesc", wrap=True)
+        self.meta_label = _label("", "deckMeta")
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 18, 16, 15)
+        layout.setSpacing(7)
+        for widget in (self.name_label, self.desc_label, self.meta_label):
+            widget.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+            layout.addWidget(widget)
+        layout.addStretch(1)
+        self.setMinimumHeight(128)
+
+    def set_meta(self, text: str) -> None:
+        self.meta_label.setText(text)
+
+    def set_selected(self, selected: bool) -> None:
+        self.setChecked(selected)
+        for label in (self.name_label, self.meta_label):
+            label.setProperty("selected", "true" if selected else "false")
+            label.style().unpolish(label)
+            label.style().polish(label)
+
+
+class RemovalDialog(QDialog):
+    """Removal preview: what would go, what is kept, then the transaction."""
+
+    def __init__(self, name: str, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle(f"Remove {name}")
+        self.setMinimumWidth(560)
+        self.setModal(True)
+
+        title = _label(f"Remove {name}", "reviewTitle")
+        self.hint = _label("Resolving what would be removed...", "hint", wrap=True)
+        self.form = QFormLayout()
+        self.form.setContentsMargins(0, 0, 0, 0)
+        self.form.setHorizontalSpacing(16)
+        self.form.setVerticalSpacing(6)
+        self.packages = QListWidget()
+        self.packages.setMaximumHeight(180)
+        self.packages.setSelectionMode(QAbstractItemView.NoSelection)
+        self.packages.setFocusPolicy(Qt.NoFocus)
+        self.progress = ProgressPanel()
+        self.progress.setVisible(False)
+
+        self.cancel_button = QPushButton("Cancel")
+        self.remove_button = QPushButton("Remove", objectName="dangerOutline")
+        self.remove_button.setEnabled(False)
+
+        buttons = QHBoxLayout()
+        buttons.setContentsMargins(0, 0, 0, 0)
+        buttons.addStretch(1)
+        buttons.addWidget(self.cancel_button)
+        buttons.addWidget(self.remove_button)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(26, 24, 26, 22)
+        layout.setSpacing(12)
+        layout.addWidget(title)
+        layout.addWidget(self.hint)
+        layout.addLayout(self.form)
+        layout.addWidget(self.packages)
+        layout.addWidget(self.progress)
+        layout.addLayout(buttons)
+
+    def set_preview(self, rows: Sequence[tuple[str, str, bool]], packages: Sequence[str]) -> None:
+        _fill_form(self.form, rows)
+        self.packages.clear()
+        self.packages.addItems(list(packages))
+        self.packages.setFixedHeight(min(180, 30 + 24 * len(packages)))
+        self.hint.setText(
+            "These are the packages deswitch recorded for this profile, minus "
+            "anything another profile relies on."
+        )
+        self.remove_button.setEnabled(bool(packages))
+
+    def fail(self, message: str) -> None:
+        self.hint.setText(message)
+
+    def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802 - Qt override
+        if self.progress.isVisible() and self.progress.cancel_button.isEnabled():
+            answer = QMessageBox.question(
+                self,
+                "Transaction running",
+                "The removal is still running. Closing does not stop pacman; the "
+                "helper keeps going under pkexec. Close anyway?",
+            )
+            if answer != QMessageBox.Yes:
+                event.ignore()
+                return
+        event.accept()
+
+
+class AppsDialog(QDialog):
+    """App visibility, kept off the main page but one click away."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("App visibility")
+        self.setMinimumWidth(560)
+        self.setModal(False)
+
+        title = _label("App visibility", "reviewTitle")
+        hint = _label(
+            "Writes OnlyShowIn overrides and <desktop>-mimeapps.list so each "
+            "environment only shows its own apps. Unprivileged.",
+            "hint",
+            wrap=True,
+        )
+        self.dry_run = QCheckBox("Dry run")
+        self.form = QFormLayout()
+        self.form.setContentsMargins(0, 0, 0, 0)
+        self.form.setHorizontalSpacing(16)
+        self.form.setVerticalSpacing(6)
+        self.changes = QPlainTextEdit()
+        self.changes.setObjectName("log")
+        self.changes.setReadOnly(True)
+        self.changes.setMaximumBlockCount(500)
+
+        self.sync_button = QPushButton("Sync", objectName="primary")
+        self.undo_button = QPushButton("Undo", objectName="outline")
+
+        buttons = QHBoxLayout()
+        buttons.setContentsMargins(0, 0, 0, 0)
+        buttons.addWidget(self.dry_run)
+        buttons.addStretch(1)
+        buttons.addWidget(self.undo_button)
+        buttons.addWidget(self.sync_button)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(26, 24, 26, 22)
+        layout.setSpacing(12)
+        layout.addWidget(title)
+        layout.addWidget(hint)
+        layout.addLayout(buttons)
+        layout.addLayout(self.form)
+        layout.addWidget(self.changes)
+
+    def set_rows(self, rows: Sequence[tuple[str, str, bool]]) -> None:
+        _fill_form(self.form, rows)
+
+
 class MainWindow(QMainWindow):
     def __init__(self, parent: QWidget | None = None, *, autostart: bool = True) -> None:
         super().__init__(parent)
         self.setWindowTitle("deswitch")
-        self.resize(820, 720)
+        self.resize(960, 860)
 
         self.profiles: dict[str, Profile] = self._load_profiles()
         self.status_doc: Mapping[str, object] | None = None
+        self.system_doc: Mapping[str, object] | None = None
         self.plan_doc: Mapping[str, object] | None = None
-        self.removal_doc: Mapping[str, object] | None = None
+        self.selected: str | None = None
+        self.tier = DEFAULT_TIER
         self._processes: list[CliProcess | HelperProcess] = []
+        self._apps_dialog: AppsDialog | None = None
+        self._removal_dialog: RemovalDialog | None = None
+        self._removal_payload: dict[str, object] | None = None
 
-        self.tabs = QTabWidget()
-        self.tabs.addTab(self._build_install_tab(), "Install")
-        self.tabs.addTab(self._build_remove_tab(), "Remove")
-        self.tabs.addTab(self._build_apps_tab(), "App visibility")
-        self.setCentralWidget(self.tabs)
-        self.statusBar().showMessage("Checking installed profiles...")
-
-        self._refresh_profiles()
+        self.setCentralWidget(self._build_page())
+        self._status("Starting...")
+        self._rebuild_installed()
         if autostart:
+            self.refresh_system()
             self.refresh_status()
 
     # -- construction ------------------------------------------------------
@@ -154,150 +350,290 @@ class MainWindow(QMainWindow):
         except ProfileError:
             return {}
 
-    def _build_install_tab(self) -> QWidget:
+    def _build_page(self) -> QWidget:
         page = QWidget()
-        self.profile_box = QComboBox()
-        self.tier_box = QComboBox()
-        self.tier_box.addItems(TIERS)
-        self.tier_box.setCurrentText(DEFAULT_TIER)
-        self.no_dm_box = QCheckBox("Do not install or enable a display manager")
-        self.resolve_button = QPushButton("Resolve plan")
-        self.resolve_button.clicked.connect(self.resolve_plan)
+        page.setObjectName("page")
+        page_layout = QVBoxLayout(page)
+        page_layout.setContentsMargins(30, 26, 30, 22)
+        page_layout.setSpacing(0)
 
-        form = QFormLayout()
-        form.addRow("Profile", self.profile_box)
-        form.addRow("Tier", self.tier_box)
-        form.addRow("", self.no_dm_box)
-        form.addRow("", self.resolve_button)
+        page_layout.addWidget(self._build_header())
+        page_layout.addWidget(self._build_installed())
+        page_layout.addWidget(self._build_available())
+        page_layout.addWidget(self._build_review())
+        page_layout.addStretch(1)
 
-        self.plan_panel = RowPanel("Plan", self)
-        self.plan_panel.show_rows([], "Resolve a profile to see what would be installed.")
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(page)
+        scroll.setFrameShape(QFrame.NoFrame)
+
+        shell = QWidget()
+        shell_layout = QVBoxLayout(shell)
+        shell_layout.setContentsMargins(0, 0, 0, 0)
+        shell_layout.setSpacing(0)
+        shell_layout.addWidget(scroll, 1)
+        shell_layout.addWidget(self._build_footer())
+        return shell
+
+    def _build_header(self) -> QWidget:
+        self.header = QFrame()
+        self.header.setObjectName("header")
+        self.header_distro = _label("deswitch", "distro")
+        self.header_meta = _label("reading system information...", "distroMeta")
+        self.facts_user = _label("", "facts")
+        self.facts_session = _label("", "facts")
+        self.facts_auth = _label("", "auth")
+        for label in (self.facts_user, self.facts_session, self.facts_auth):
+            label.setAlignment(Qt.AlignRight)
+
+        left = QVBoxLayout()
+        left.setContentsMargins(0, 0, 0, 0)
+        left.setSpacing(3)
+        left.addWidget(self.header_distro)
+        left.addWidget(self.header_meta)
+
+        right = QVBoxLayout()
+        right.setContentsMargins(0, 0, 0, 0)
+        right.setSpacing(2)
+        right.addWidget(self.facts_user)
+        right.addWidget(self.facts_session)
+        right.addWidget(self.facts_auth)
+
+        layout = QHBoxLayout(self.header)
+        layout.setContentsMargins(0, 0, 0, 16)
+        layout.addLayout(left)
+        layout.addStretch(1)
+        layout.addLayout(right)
+        return self.header
+
+    def _build_installed(self) -> QWidget:
+        self.installed_title, self.installed_count = _section("Installed environments")
+        self.installed_hint = _label("Nothing installed by deswitch yet.", "hint")
+        self.installed_hint.setVisible(False)
+        self.installed_rows = QVBoxLayout()
+        self.installed_rows.setContentsMargins(0, 0, 0, 0)
+        self.installed_rows.setSpacing(0)
+
+        wrapper = QWidget()
+        layout = QVBoxLayout(wrapper)
+        layout.setContentsMargins(0, 24, 0, 0)
+        layout.setSpacing(0)
+        layout.addWidget(self.installed_title)
+        layout.addWidget(self.installed_hint)
+        layout.addLayout(self.installed_rows)
+        return wrapper
+
+    def _build_available(self) -> QWidget:
+        title, count = _section("Available")
+        self.available_count = count
+
+        self.decks: dict[str, DeckCard] = {}
+        decks = QWidget()
+        deck_layout = QVBoxLayout(decks)
+        deck_layout.setContentsMargins(0, 0, 0, 0)
+        deck_layout.setSpacing(0)
+
+        # Four cards per row: with eight bundled profiles a single row would
+        # squeeze every description to a few words.
+        columns = 4
+        profile_ids = sorted(self.profiles)
+        for start in range(0, len(profile_ids), columns):
+            if start:
+                rule = QFrame()
+                rule.setObjectName("hline")
+                rule.setAttribute(Qt.WA_StyledBackground, True)
+                deck_layout.addWidget(rule)
+
+            row = QWidget()
+            row_layout = QHBoxLayout(row)
+            row_layout.setContentsMargins(0, 0, 0, 0)
+            row_layout.setSpacing(0)
+            for index, profile_id in enumerate(profile_ids[start : start + columns]):
+                if index:
+                    line = QFrame()
+                    line.setObjectName("vline")
+                    line.setFixedWidth(1)
+                    line.setAttribute(Qt.WA_StyledBackground, True)
+                    row_layout.addWidget(line)
+                deck = DeckCard(self.profiles[profile_id])
+                deck.set_meta(present.deck_meta(self.tier, installed=False))
+                deck.clicked.connect(
+                    lambda _checked=False, pid=profile_id: self.select_profile(pid)
+                )
+                self.decks[profile_id] = deck
+                row_layout.addWidget(deck, 1)
+            deck_layout.addWidget(row)
+
+        wrapper = QWidget()
+        layout = QVBoxLayout(wrapper)
+        layout.setContentsMargins(0, 26, 0, 0)
+        layout.setSpacing(8)
+        layout.addWidget(title)
+        layout.addWidget(decks)
+        self.available_count.setText(f"{self.tier} tier")
+        return wrapper
+
+    def _build_review(self) -> QWidget:
+        self.review = QFrame()
+        self.review.setObjectName("review")
+        self.review_title = _label("", "reviewTitle")
+        self.review_sub = _label("", "reviewSub")
+        self.review_hint = _label(
+            "Select an environment to see what would be installed.", "hint"
+        )
+
+        head = QHBoxLayout()
+        head.setContentsMargins(0, 0, 0, 0)
+        head.setSpacing(12)
+        head.addWidget(self.review_title)
+        head.addWidget(self.review_sub)
+        head.addStretch(1)
+
+        self.review_grid = QGridLayout()
+        self.review_grid.setContentsMargins(0, 0, 0, 0)
+        self.review_grid.setHorizontalSpacing(16)
+        self.review_grid.setVerticalSpacing(6)
 
         self.snapshot_box = QCheckBox("Take a pre-install snapshot")
         self.snapshot_box.setEnabled(False)
-        self.apply_button = QPushButton("Install")
+
+        self.tier_group = QButtonGroup(self)
+        self.tier_group.setExclusive(True)
+        self.tier_buttons: dict[str, QPushButton] = {}
+        for tier in TIERS:
+            button = QPushButton(tier, objectName="tier")
+            button.setCheckable(True)
+            button.setChecked(tier == self.tier)
+            button.clicked.connect(lambda _checked=False, name=tier: self.select_tier(name))
+            self.tier_group.addButton(button)
+            self.tier_buttons[tier] = button
+
+        self.resolve_button = QPushButton("Resolve plan", objectName="outline")
+        self.resolve_button.clicked.connect(self.resolve_plan)
+        self.apply_button = QPushButton("Install", objectName="primary")
         self.apply_button.setEnabled(False)
         self.apply_button.clicked.connect(self.apply_plan)
-        self.sync_button = QPushButton("Sync app visibility")
-        self.sync_button.clicked.connect(lambda: self.run_apps(switch=True))
-
-        self.profile_box.currentIndexChanged.connect(self._invalidate_plan)
-        self.tier_box.currentTextChanged.connect(self._invalidate_plan)
-        self.no_dm_box.toggled.connect(self._invalidate_plan)
 
         actions = QHBoxLayout()
+        actions.setContentsMargins(0, 0, 0, 0)
+        actions.setSpacing(6)
         actions.addWidget(self.snapshot_box)
         actions.addStretch(1)
-        actions.addWidget(self.sync_button)
+        for tier in TIERS:
+            actions.addWidget(self.tier_buttons[tier])
+        actions.addSpacing(8)
+        actions.addWidget(self.resolve_button)
         actions.addWidget(self.apply_button)
 
         self.install_progress = ProgressPanel()
+        self.install_progress.setVisible(False)
         self.install_progress.cancel_button.clicked.connect(self.cancel_install)
 
-        layout = QVBoxLayout(page)
-        layout.addLayout(form)
-        layout.addWidget(self.plan_panel)
-        layout.addLayout(actions)
-        layout.addWidget(self.install_progress, 1)
-        return page
+        self.review_body = QWidget()
+        body = QVBoxLayout(self.review_body)
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(14)
+        body.addLayout(head)
+        body.addLayout(self.review_grid)
+        body.addLayout(actions)
+        body.addWidget(self.install_progress)
 
-    def _build_remove_tab(self) -> QWidget:
-        page = QWidget()
-        self.remove_box = QComboBox()
-        self.remove_preview_button = QPushButton("Preview removal")
-        self.remove_preview_button.clicked.connect(self.preview_removal)
-        self.remove_refresh_button = QPushButton("Refresh")
-        self.remove_refresh_button.clicked.connect(self.refresh_status)
+        layout = QVBoxLayout(self.review)
+        layout.setContentsMargins(0, 22, 0, 18)
+        layout.setSpacing(10)
+        layout.addWidget(self.review_hint)
+        layout.addWidget(self.review_body)
+        self._clear_review()
+        self.review_body.setVisible(False)
+        return self.review
 
-        form = QHBoxLayout()
-        form.addWidget(QLabel("Profile"))
-        form.addWidget(self.remove_box, 1)
-        form.addWidget(self.remove_refresh_button)
-        form.addWidget(self.remove_preview_button)
+    def _build_footer(self) -> QWidget:
+        footer = QFrame()
+        footer.setObjectName("footer")
+        self.footer_status = _label("", "footerStatus")
+        version = _label("deswitch 0.1.0", "footNote")
+        self.sync_link = QPushButton("Sync app visibility", objectName="link")
+        self.sync_link.setCursor(Qt.PointingHandCursor)
+        self.sync_link.clicked.connect(self.open_apps)
 
-        self.removal_panel = RowPanel("Removal preview", self)
-        self.removal_panel.show_rows([], "Installed profiles have nothing to preview yet.")
-        self.removal_list = QListWidget()
-        self.remove_button = QPushButton("Remove")
-        self.remove_button.setEnabled(False)
-        self.remove_button.clicked.connect(self.remove_profile)
-        self.remove_progress = ProgressPanel()
-        self.remove_progress.cancel_button.clicked.connect(self.cancel_remove)
+        layout = QHBoxLayout(footer)
+        layout.setContentsMargins(30, 10, 30, 10)
+        layout.setSpacing(16)
+        layout.addWidget(version)
+        layout.addWidget(self.sync_link)
+        layout.addStretch(1)
+        layout.addWidget(self.footer_status)
+        return footer
 
-        actions = QHBoxLayout()
-        actions.addStretch(1)
-        actions.addWidget(self.remove_button)
+    # -- header and status -------------------------------------------------
 
-        layout = QVBoxLayout(page)
-        layout.addLayout(form)
-        layout.addWidget(self.removal_panel)
-        layout.addWidget(self.removal_list, 1)
-        layout.addLayout(actions)
-        layout.addWidget(self.remove_progress, 1)
-        return page
+    def refresh_system(self) -> None:
+        process = CliProcess(commands.cli_argv("detect", "--json"), self)
+        process.completed.connect(self._system_ready)
+        process.failed.connect(self._background_failed)
+        self._track(process)
+        process.start()
 
-    def _build_apps_tab(self) -> QWidget:
-        page = QWidget()
-        self.apps_dry_run = QCheckBox("Dry run")
-        self.apps_sync_button = QPushButton("Sync")
-        self.apps_sync_button.clicked.connect(
-            lambda: self.run_apps(dry_run=self.apps_dry_run.isChecked())
-        )
-        self.apps_undo_button = QPushButton("Undo")
-        self.apps_undo_button.clicked.connect(self.run_apps_undo)
-        self.apps_panel = RowPanel("Last run", self)
-        self.apps_panel.show_rows([], "No app-visibility run yet.")
-        self.apps_changes = QPlainTextEdit()
-        self.apps_changes.setReadOnly(True)
-        self.apps_changes.setMaximumBlockCount(500)
-
-        buttons = QHBoxLayout()
-        buttons.addWidget(self.apps_dry_run)
-        buttons.addStretch(1)
-        buttons.addWidget(self.apps_undo_button)
-        buttons.addWidget(self.apps_sync_button)
-
-        layout = QVBoxLayout(page)
-        layout.addWidget(QLabel(
-            "Writes OnlyShowIn overrides and <desktop>-mimeapps.list. Unprivileged."
-        ))
-        layout.addLayout(buttons)
-        layout.addWidget(self.apps_panel)
-        layout.addWidget(self.apps_changes, 1)
-        return page
-
-    # -- status ------------------------------------------------------------
-
-    def _refresh_profiles(self) -> None:
-        current = self.profile_box.currentData()
-        installed_ids: set[object] = set()
-        if self.status_doc is not None:
-            installed_ids = {row.get("id") for row in present.installed_profiles(self.status_doc)}
-        self.profile_box.blockSignals(True)
-        try:
-            self.profile_box.clear()
-            for profile_id in sorted(self.profiles):
-                row = {
-                    "id": profile_id,
-                    "name": self.profiles[profile_id].name,
-                    "installed": profile_id in installed_ids,
-                }
-                self.profile_box.addItem(present.profile_label(row), profile_id)
-            if current is not None:
-                index = self.profile_box.findData(current)
-                if index >= 0:
-                    self.profile_box.setCurrentIndex(index)
-        finally:
-            self.profile_box.blockSignals(False)
-
-    def _invalidate_plan(self) -> None:
-        """A resolved plan is only valid for the options it was built from."""
-        if self.plan_doc is None:
+    def _system_ready(self, payload: object, _code: int) -> None:
+        if not isinstance(payload, Mapping):
+            self._background_failed("detect returned an unexpected document")
             return
-        self.plan_doc = None
-        self.apply_button.setEnabled(False)
-        self.snapshot_box.setEnabled(False)
-        self.plan_panel.show_rows([], "Plan options changed; resolve again.")
+        self.system_doc = payload
+        os_info = payload.get("os")
+        os_name = ""
+        family = ""
+        if isinstance(os_info, Mapping):
+            os_name = str(os_info.get("name") or os_info.get("id") or "")
+            family = "Arch family" if os_info.get("arch") is True else "not Arch"
+        self.header_distro.setText(os_name or "Linux")
+        self.header_meta.setText(self._system_meta(payload, family))
+
+        user = str(payload.get("user") or "user")
+        host = str(payload.get("host") or "")
+        self.facts_user.setText(f"{user} on {host}" if host else user)
+        desktop = str(payload.get("current_desktop") or "no session")
+        manager = str(payload.get("display_manager") or "no display manager")
+        self.facts_session.setText(f"{desktop} session · {manager} login")
+        self.facts_auth.setText(self._auth_line(payload))
+        self._rebuild_installed()
+        self._refresh_deck_meta()
+        self._update_footer_auth()
+
+    @staticmethod
+    def _system_meta(payload: Mapping[str, object], family: str) -> str:
+        parts = [family]
+        kernel = payload.get("kernel")
+        if isinstance(kernel, str) and kernel:
+            parts.append(f"kernel {kernel}")
+        root_fs = payload.get("root_fs")
+        tools = payload.get("snapshot_tools")
+        if isinstance(root_fs, str) and root_fs:
+            line = root_fs
+            if isinstance(tools, list) and tools:
+                line += f" with {', '.join(str(tool) for tool in tools)}"
+            parts.append(line)
+        return " · ".join(parts)
+
+    @staticmethod
+    def _auth_line(payload: Mapping[str, object]) -> str:
+        pkexec = "pkexec ready" if commands.pkexec_available() else "pkexec missing"
+        agent = payload.get("polkit_agent")
+        if isinstance(agent, str) and agent:
+            return f"{pkexec} · {agent} running"
+        return f"{pkexec} · no polkit agent"
+
+    def _update_footer_auth(self) -> None:
+        if self.system_doc is None:
+            return
+        available = commands.pkexec_available()
+        agent = self.system_doc.get("polkit_agent")
+        if not available:
+            self.footer_status.setText("pkexec missing; installation needs polkit")
+        elif isinstance(agent, str) and agent:
+            self.footer_status.setText("pkexec ready")
+        else:
+            self.footer_status.setText("polkit agent not detected")
 
     def refresh_status(self) -> None:
         process = CliProcess(commands.cli_argv("status", "--json"), self)
@@ -311,43 +647,133 @@ class MainWindow(QMainWindow):
             self._background_failed("status returned an unexpected document")
             return
         self.status_doc = payload
-        self._refresh_profiles()
-
-        current = self.remove_box.currentData()
-        self.remove_box.clear()
+        self._rebuild_installed()
+        self._refresh_deck_meta()
         installed = present.installed_profiles(payload)
-        for row in installed:
-            self.remove_box.addItem(present.profile_label(row), row.get("id"))
-        if current is not None:
-            index = self.remove_box.findData(current)
-            if index >= 0:
-                self.remove_box.setCurrentIndex(index)
-        self.remove_button.setEnabled(False)
-        self.statusBar().showMessage(
-            f"{len(installed)} installed profile(s)"
-            if installed
+        self._status(
+            f"{len(installed)} installed profile(s)" if installed
             else "Nothing installed by deswitch yet"
         )
 
     def _background_failed(self, message: str) -> None:
-        self.statusBar().showMessage(message)
+        self._status(message)
 
-    # -- install -----------------------------------------------------------
+    def _status(self, message: str) -> None:
+        self.footer_status.setText(message)
 
-    def resolve_plan(self) -> None:
-        profile_id = self.profile_box.currentData()
-        if not profile_id:
-            self.statusBar().showMessage("No profile selected")
+    # -- installed rows ----------------------------------------------------
+
+    def _rebuild_installed(self) -> None:
+        if not hasattr(self, "installed_rows") or self.status_doc is None:
             return
-        argv = commands.cli_argv(
-            "plan", str(profile_id), "--tier", self.tier_box.currentText(), "--json"
-        )
-        if self.no_dm_box.isChecked():
-            argv.append("--no-dm")
+        _clear_layout(self.installed_rows)
+        rows = [
+            row for row in present.status_rows(self.status_doc)
+            if row.get("installed") is True
+        ]
+        self.installed_count.setText(str(len(rows)))
+        self.installed_hint.setVisible(not rows)
+
+        current_desktop = ""
+        if self.system_doc is not None:
+            value = self.system_doc.get("current_desktop")
+            if isinstance(value, str):
+                current_desktop = value
+
+        for index, row in enumerate(rows, start=1):
+            token = str(row.get("desktop_token") or "")
+            current = present.is_current_desktop(current_desktop, token) if token else False
+            view = present.installed_view(row, current=current)
+            self.installed_rows.addWidget(self._installed_row(index, view))
+
+    def _installed_row(self, index: int, view: Mapping[str, object]) -> QWidget:
+        frame = QFrame()
+        frame.setObjectName("row")
+
+        number = _label(f"{index:02d}", "rowIndex")
+        number.setFixedWidth(26)
+
+        who = QVBoxLayout()
+        who.setContentsMargins(0, 0, 0, 0)
+        who.setSpacing(2)
+        who.addWidget(_label(str(view.get("name") or "?"), "rowName"))
+        meta = _label(str(view.get("meta") or ""), "rowMeta")
+        who.addWidget(meta)
+        warn = str(view.get("warn") or "")
+        if warn:
+            who.addWidget(_label(warn, "rowWarn"))
+
+        delete = QPushButton("Delete", objectName="danger")
+        delete.setEnabled(bool(view.get("can_remove")))
+        profile_id = str(view.get("id") or "")
+        delete.clicked.connect(lambda _checked=False, pid=profile_id: self.open_removal(pid))
+
+        layout = QHBoxLayout(frame)
+        layout.setContentsMargins(2, 14, 2, 14)
+        layout.setSpacing(16)
+        layout.addWidget(number)
+        layout.addLayout(who, 1)
+        if view.get("current"):
+            layout.addWidget(_label("· Current session", "chip"))
+        layout.addWidget(delete)
+        return frame
+
+    # -- selection and plans -----------------------------------------------
+
+    def select_profile(self, profile_id: str) -> None:
+        if profile_id not in self.profiles:
+            return
+        self.selected = profile_id
+        self.plan_doc = None
+        for pid, deck in self.decks.items():
+            deck.set_selected(pid == profile_id)
+        self.review_hint.setVisible(False)
+        self.review_body.setVisible(True)
+        self.review_title.setText(f"Install {self.profiles[profile_id].name}")
+        self.review_sub.setText("resolving...")
+        self._clear_review()
+        self.resolve_plan()
+
+    def select_tier(self, tier: str) -> None:
+        if tier not in TIERS:
+            return
+        self.tier = tier
+        self.tier_buttons[tier].setChecked(True)
+        self._refresh_deck_meta()
+        if self.selected is not None:
+            self.resolve_plan()
+
+    def _refresh_deck_meta(self) -> None:
+        self.available_count.setText(f"{self.tier} tier")
+        for profile_id, deck in self.decks.items():
+            deck.set_meta(
+                present.deck_meta(self.tier, installed=self._is_installed(profile_id))
+            )
+
+    def _clear_review(self) -> None:
+        _clear_layout(self.review_grid)
         self.plan_doc = None
         self.apply_button.setEnabled(False)
-        self.plan_panel.show_rows([("Resolving", f"{profile_id}...")])
-        self.statusBar().showMessage(f"Resolving {profile_id}...")
+        self.snapshot_box.setEnabled(False)
+        self.snapshot_box.setChecked(False)
+        self._refresh_deck_meta()
+
+    def _is_installed(self, profile_id: str) -> bool:
+        if self.status_doc is None:
+            return False
+        return any(
+            row.get("id") == profile_id
+            for row in present.installed_profiles(self.status_doc)
+        )
+
+    def resolve_plan(self) -> None:
+        if self.selected is None:
+            return
+        argv = commands.cli_argv("plan", self.selected, "--tier", self.tier, "--json")
+        self.plan_doc = None
+        self.apply_button.setEnabled(False)
+        self.snapshot_box.setEnabled(False)
+        self._status(f"Resolving {self.selected}...")
         process = CliProcess(argv, self)
         process.completed.connect(self._plan_ready)
         process.failed.connect(self._plan_failed)
@@ -358,27 +784,58 @@ class MainWindow(QMainWindow):
         if not isinstance(payload, Mapping):
             self._plan_failed("plan returned an unexpected document")
             return
+        profile_id = str(payload.get("profile") or self.selected or "")
+        # A slower response for an earlier selection must not overwrite the
+        # review the user is looking at now.
+        if profile_id != self.selected or payload.get("tier") != self.tier:
+            return
         self.plan_doc = payload
         session = None
         if self.status_doc is not None:
-            session = present.session_of(self.status_doc, str(payload.get("profile", "")))
-        self.plan_panel.show_rows(present.plan_rows(payload, session=session))
+            session = present.session_of(self.status_doc, profile_id)
+        self.review_title.setText(f"Install {self._profile_name(profile_id)}")
+        self.review_sub.setText(present.plan_summary(payload))
+
+        _clear_layout(self.review_grid)
+        rows = present.review_rows(payload, session=session)
+        for row_index, (label, value, warn) in enumerate(rows):
+            self.review_grid.addWidget(_label(label, "fieldLabel"), row_index, 0, Qt.AlignTop)
+            name = "fieldWarn" if warn else "fieldValue"
+            self.review_grid.addWidget(_value_label(value, name), row_index, 1)
+        self.review_grid.setColumnStretch(1, 1)
+
         available = present.snapshot_requested(payload)
         self.snapshot_box.setEnabled(available)
         self.snapshot_box.setChecked(available)
         noop = present.plan_is_noop(payload)
         self.apply_button.setEnabled(not noop and commands.pkexec_available())
         if noop:
-            self.statusBar().showMessage("Already satisfied; nothing to do")
+            self._status("Already satisfied; nothing to do")
         elif not commands.pkexec_available():
-            self.statusBar().showMessage("pkexec not found; installation needs polkit")
+            self._status("pkexec not found; installation needs polkit")
         else:
-            self.statusBar().showMessage("Plan ready")
+            self._status("Plan ready")
 
     def _plan_failed(self, message: str) -> None:
-        self.plan_panel.show_rows([("Error", message)])
-        self.statusBar().showMessage(message)
-        QMessageBox.warning(self, "Cannot build a plan", message)
+        self.review_sub.setText("")
+        _clear_layout(self.review_grid)
+        warn = _label(message, "fieldWarn", wrap=True)
+        self.review_grid.addWidget(warn, 0, 0, 1, 2)
+        self.apply_button.setEnabled(False)
+        self._status(message)
+
+    def _profile_name(self, profile_id: str) -> str:
+        profile = self.profiles.get(profile_id)
+        return profile.name if profile is not None else profile_id
+
+    def _is_current(self, profile_id: str) -> bool:
+        profile = self.profiles.get(profile_id)
+        if profile is None or self.system_doc is None:
+            return False
+        value = self.system_doc.get("current_desktop")
+        return isinstance(value, str) and present.is_current_desktop(value, profile.desktop_token)
+
+    # -- install -----------------------------------------------------------
 
     def apply_plan(self) -> None:
         if self.plan_doc is None:
@@ -399,17 +856,18 @@ class MainWindow(QMainWindow):
         process = HelperProcess(commands.helper_argv("apply", *extra), self.plan_doc, self)
         self._wire_helper(process, self.install_progress, self._install_finished)
         self._set_busy(self.install_progress, self.apply_button, self.resolve_button)
+        self.install_progress.setVisible(True)
         self.install_progress.reset("Waiting for authentication...")
-        self.statusBar().showMessage("Installing...")
+        self._status("Installing...")
         self._track(process)
         process.start()
 
     def _install_finished(self, progress: Progress) -> None:
         self._set_idle(self.apply_button, self.resolve_button)
         if progress.failed:
-            self.statusBar().showMessage("Installation failed; see the log")
+            self._status("Installation failed; see the log")
         else:
-            self.statusBar().showMessage("Installation finished; sync app visibility next")
+            self._status("Installation finished; sync app visibility next")
         self.refresh_status()
 
     def cancel_install(self) -> None:
@@ -417,103 +875,109 @@ class MainWindow(QMainWindow):
             self._cancel_running()
             self.install_progress.append("!! cancellation requested")
 
-    # -- remove ------------------------------------------------------------
+    # -- removal -----------------------------------------------------------
 
-    def preview_removal(self) -> None:
-        profile_id = self.remove_box.currentData()
-        if not profile_id:
-            self.statusBar().showMessage("No installed profile selected")
+    def open_removal(self, profile_id: str) -> None:
+        profile = self.profiles.get(profile_id)
+        if profile is None:
             return
-        self.removal_doc = None
-        self.remove_button.setEnabled(False)
-        self.removal_panel.show_rows([("Resolving", f"{profile_id}...")])
-        process = CliProcess(commands.cli_argv("remove", str(profile_id), "--json"), self)
-        process.completed.connect(self._removal_ready)
-        process.failed.connect(self._removal_failed)
+        if self._is_current(profile_id):
+            self._status("Cannot remove the session you are running")
+            return
+        self._status(f"Previewing removal of {profile.name}...")
+        dialog = RemovalDialog(profile.name, self)
+        dialog.cancel_button.clicked.connect(dialog.reject)
+        dialog.remove_button.clicked.connect(lambda: self.remove_profile(dialog))
+        self._removal_dialog = dialog
+        self._removal_payload = None
+        dialog.show()
+        dialog.raise_()
+
+        process = CliProcess(commands.cli_argv("remove", profile_id, "--json"), self)
+        process.completed.connect(lambda payload, code: self._removal_ready(payload, code, dialog))
+        process.failed.connect(lambda message: self._removal_failed(message, dialog))
         self._track(process)
         process.start()
 
-    def _removal_ready(self, payload: object, _code: int) -> None:
+    def _removal_ready(self, payload: object, _code: int, dialog: RemovalDialog) -> None:
         if not isinstance(payload, Mapping):
-            self._removal_failed("remove returned an unexpected document")
+            self._removal_failed("remove returned an unexpected document", dialog)
             return
-        self.removal_doc = payload
-        self.removal_panel.show_rows(present.removal_rows(payload))
-        self.removal_list.clear()
-        packages = payload.get("packages")
-        names = [str(name) for name in packages] if isinstance(packages, list) else []
-        self.removal_list.addItems(names)
-        self.remove_button.setEnabled(
-            bool(names) and commands.pkexec_available() and self._removal_allowed(payload)
-        )
-        self.statusBar().showMessage("Removal preview ready")
+        self._removal_payload = present.removal_payload(payload)
+        packages = [str(name) for name in self._removal_payload["packages"]]
+        rows = [(label, value, False) for label, value in present.removal_rows(payload)]
+        dialog.set_preview(rows, packages)
+        dialog.remove_button.setEnabled(bool(packages) and commands.pkexec_available())
+        self._status("Removal preview ready")
 
-    @staticmethod
-    def _removal_allowed(payload: Mapping[str, object]) -> bool:
-        status = payload.get("status")
-        return status in (None, "complete", "incomplete", "in_progress")
+    def _removal_failed(self, message: str, dialog: RemovalDialog) -> None:
+        dialog.fail(message)
+        dialog.remove_button.setEnabled(False)
+        self._status(message)
 
-    def _removal_failed(self, message: str) -> None:
-        self.removal_panel.show_rows([("Error", message)])
-        self.remove_button.setEnabled(False)
-        self.statusBar().showMessage(message)
-        QMessageBox.warning(self, "Cannot preview removal", message)
-
-    def remove_profile(self) -> None:
-        if self.removal_doc is None:
+    def remove_profile(self, dialog: RemovalDialog) -> None:
+        if self._removal_payload is None:
             return
-        payload = present.removal_payload(self.removal_doc)
-        count = len(payload["packages"])
-        profile = str(payload.get("profile", "?"))
+        count = len(self._removal_payload["packages"])
+        profile = str(self._removal_payload.get("profile", "?"))
         if QMessageBox.question(
-            self,
+            dialog,
             "Remove",
             f"Remove {count} packages recorded for {profile}?\n\n"
             "Packages another profile relies on are kept.",
         ) != QMessageBox.Yes:
             return
 
-        process = HelperProcess(
-            commands.helper_argv("remove"), payload, self
-        )
-        self._wire_helper(process, self.remove_progress, self._remove_finished)
-        self._set_busy(self.remove_progress, self.remove_button, self.remove_preview_button)
-        self.remove_progress.reset("Waiting for authentication...")
-        self.statusBar().showMessage("Removing...")
+        process = HelperProcess(commands.helper_argv("remove"), self._removal_payload, dialog)
+        done = lambda progress: self._remove_finished(progress, dialog)  # noqa: E731
+        self._wire_helper(process, dialog.progress, done)
+        dialog.progress.setVisible(True)
+        dialog.progress.reset("Waiting for authentication...")
+        dialog.remove_button.setEnabled(False)
+        self._status("Removing...")
         self._track(process)
         process.start()
 
-    def _remove_finished(self, progress: Progress) -> None:
-        self._set_idle(self.remove_button, self.remove_preview_button)
+    def _remove_finished(self, progress: Progress, dialog: RemovalDialog) -> None:
         if progress.failed:
-            self.statusBar().showMessage("Removal failed; see the log")
+            self._status("Removal failed; see the log")
         else:
-            self.statusBar().showMessage("Removal finished")
-            self.removal_list.clear()
-            self.removal_panel.show_rows([], "Nothing to preview.")
+            self._status("Removal finished")
+            dialog.remove_button.setEnabled(False)
         self.refresh_status()
-
-    def cancel_remove(self) -> None:
-        if self._confirm_cancel():
-            self._cancel_running()
-            self.remove_progress.append("!! cancellation requested")
 
     # -- app visibility ----------------------------------------------------
 
-    def run_apps(self, *, dry_run: bool = False, switch: bool = False) -> None:
-        if switch:
-            self.tabs.setCurrentIndex(2)
+    def open_apps(self) -> None:
+        if self._apps_dialog is None:
+            dialog = AppsDialog(self)
+            dialog.sync_button.clicked.connect(
+                lambda: self.run_apps(dry_run=dialog.dry_run.isChecked())
+            )
+            dialog.undo_button.clicked.connect(self.run_apps_undo)
+            self._apps_dialog = dialog
+        self._apps_dialog.show()
+        self._apps_dialog.raise_()
+        self._apps_dialog.activateWindow()
+
+    def run_apps(self, *, dry_run: bool = False) -> None:
+        if self._apps_dialog is None:
+            self.open_apps()
         args = ["apps", "sync", "--json"]
         if dry_run:
             args.insert(2, "--dry-run")
         self._run_apps_process(args)
 
     def run_apps_undo(self) -> None:
+        if self._apps_dialog is None:
+            self.open_apps()
         self._run_apps_process(["apps", "undo", "--json"])
 
     def _run_apps_process(self, args: list[str]) -> None:
-        self.apps_panel.show_rows([("Working", "deswitch " + " ".join(args))])
-        self.apps_changes.clear()
+        dialog = self._apps_dialog
+        if dialog is not None:
+            dialog.set_rows([("Working", "deswitch " + " ".join(args), False)])
+            dialog.changes.clear()
         process = CliProcess(commands.cli_argv(*args), self)
         process.completed.connect(self._apps_ready)
         process.failed.connect(self._apps_failed)
@@ -524,24 +988,21 @@ class MainWindow(QMainWindow):
         if not isinstance(payload, Mapping):
             self._apps_failed("apps returned an unexpected document")
             return
-        self.apps_panel.show_rows(present.apps_rows(payload))
-        self.apps_changes.setPlainText("\n".join(present.change_lines(payload)))
+        if self._apps_dialog is not None:
+            rows = [(label, value, False) for label, value in present.apps_rows(payload)]
+            self._apps_dialog.set_rows(rows)
+            self._apps_dialog.changes.setPlainText("\n".join(present.change_lines(payload)))
         if code != 0:
-            self.statusBar().showMessage("App visibility finished with conflicts")
-            QMessageBox.warning(
-                self,
-                "Conflicts",
-                "Some files were left alone because they changed or are unmanaged; "
-                "see the report.",
-            )
+            self._status("App visibility finished with conflicts")
         else:
-            self.statusBar().showMessage("App visibility updated")
+            self._status("App visibility updated")
 
     def _apps_failed(self, message: str) -> None:
-        self.apps_panel.show_rows([("Error", message)])
-        self.statusBar().showMessage(message)
+        if self._apps_dialog is not None:
+            self._apps_dialog.set_rows([("Error", message, False)])
+        self._status(message)
 
-    # -- helper wiring -----------------------------------------------------
+    # -- helpers -----------------------------------------------------------
 
     def _wire_helper(self, process: HelperProcess, panel: ProgressPanel, done) -> None:
         process.event.connect(lambda event: self._on_helper_event(event, panel))
@@ -559,7 +1020,7 @@ class MainWindow(QMainWindow):
         panel.append(f"!! {message}")
         panel.phase.setText(message)
         panel.cancel_button.setEnabled(False)
-        self.statusBar().showMessage(message)
+        self._status(message)
         QMessageBox.critical(self, "deswitch", message)
 
     # -- process bookkeeping ----------------------------------------------
@@ -600,7 +1061,7 @@ class MainWindow(QMainWindow):
         for button in buttons:
             button.setEnabled(True)
 
-    def closeEvent(self, event) -> None:  # noqa: N802 - Qt override
+    def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802 - Qt override
         running = [process for process in self._processes if process.is_running()]
         if running:
             answer = QMessageBox.question(
@@ -623,7 +1084,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         from PySide6.QtWidgets import QApplication
     except ImportError:
         print(
-            "deswitch: PySide6 not installed (pacman -S pyside6, or pip install 'deswitch[gui]')",
+            "deswitch: PySide6 not installed (install pyside6, or pip install 'deswitch[gui]')",
             file=sys.stderr,
         )
         return 1
@@ -631,6 +1092,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     app = QApplication(list(argv) if argv is not None else sys.argv)
     app.setApplicationName("deswitch")
     app.setApplicationDisplayName("deswitch")
+    style.apply(app)
     window = MainWindow()
     window.show()
     return int(app.exec())

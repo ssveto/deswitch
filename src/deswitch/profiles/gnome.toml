@@ -6,13 +6,14 @@
 id = "gnome"
 name = "GNOME"
 desktop_token = "GNOME"
+description = "GNOME Shell and apps, without pulling in GDM."
 session_files = [
   "/usr/share/wayland-sessions/gnome.desktop",
   "/usr/share/xsessions/gnome-xorg.desktop",
 ]
 display_managers = ["gdm"]
 
-[packages]
+[packages.arch]
 core = [
   "gnome-shell",
   "mutter",
@@ -42,6 +43,44 @@ recommended = [
 ]
 # The `gnome` group pulls the full app set (baobab, cheese, maps, weather, ...).
 full = ["gnome"]
+
+# Debian/Ubuntu names. The `gnome` metapackage is deliberately not used: it
+# depends on gdm3, and deswitch keeps whatever display manager already exists.
+[packages.apt]
+core = [
+  "gnome-shell",
+  "mutter",
+  "gnome-session",
+  "gnome-settings-daemon",
+  "gnome-control-center",
+  "gnome-backgrounds",
+  "gnome-themes-extra",
+  "gnome-menus",
+  "gvfs",
+  "xdg-desktop-portal-gnome",
+  "gnome-keyring",
+  "xdg-user-dirs-gtk",
+]
+recommended = [
+  "nautilus",
+  "gnome-console",
+  "gnome-text-editor",
+  "loupe",
+  "evince",
+  "file-roller",
+  "gnome-calculator",
+  "gnome-system-monitor",
+  "gnome-disk-utility",
+  "gnome-tweaks",
+]
+full = [
+  "gnome-calendar",
+  "gnome-clocks",
+  "gnome-weather",
+  "gnome-maps",
+  "cheese",
+  "gnome-music",
+]
 
 [apps]
 owns = [

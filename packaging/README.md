@@ -14,8 +14,12 @@ One PKGBUILD, installed entirely under `/usr`:
 `deswitch-helper` is root-owned like everything else in the package; it is not
 setuid. Authentication goes through the polkit action
 `org.deswitch.helper`, which uses `auth_admin_keep` so a GUI apply and a
-follow-up remove share one timestamp. `deswitch` and `deswitch-gui` stay
-unprivileged and write only to the user's home.
+follow-up remove share one timestamp.
+
+The action is scoped to the active seat: `allow_active=auth_admin_keep`,
+`allow_inactive=no`, `allow_any=no`. Run installs from the graphical session; an
+SSH or otherwise inactive session is denied without a prompt. `deswitch` and
+`deswitch-gui` stay unprivileged and write only to the user's home.
 
 ## Build
 

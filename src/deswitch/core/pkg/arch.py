@@ -33,6 +33,7 @@ OWNERS_CHUNK = 256
 
 
 class Pacman:
+    id = "arch"
     binary = "pacman"
 
     def __init__(self, runner: Runner | None = None, which: Which | None = None) -> None:

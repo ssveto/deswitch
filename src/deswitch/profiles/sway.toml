@@ -1,0 +1,61 @@
+# Sway.
+# Like the Hyprland and niri profiles this *is* the session kit: compositor,
+# portal, polkit agent and the small bar/launcher set. Sway owns no app entries.
+
+[profile]
+id = "sway"
+name = "Sway"
+desktop_token = "sway"
+description = "i3-compatible tiling Wayland compositor with portals and a polkit agent."
+session_files = ["/usr/share/wayland-sessions/sway.desktop"]
+display_managers = []
+
+[packages.arch]
+core = [
+  "sway",
+  "swaybg",
+  "swayidle",
+  "swaylock",
+  "polkit-gnome",
+  "xdg-desktop-portal-gtk",
+  "xdg-desktop-portal-wlr",
+  "xdg-user-dirs",
+]
+recommended = [
+  "fuzzel",
+  "waybar",
+  "mako",
+  "grim",
+  "slurp",
+  "wl-clipboard",
+  "kitty",
+]
+full = ["swaync", "nwg-look", "qt6ct", "wl-clip-persist", "imv"]
+
+# Debian/Ubuntu names. `polkit-gnome` is gone from Debian stable, so the LXQt
+# agent is the remaining GTK one; mako's binary package is `mako-notifier`.
+[packages.apt]
+core = [
+  "sway",
+  "swaybg",
+  "swayidle",
+  "swaylock",
+  "lxpolkit",
+  "xdg-desktop-portal-gtk",
+  "xdg-desktop-portal-wlr",
+  "xdg-user-dirs",
+]
+recommended = [
+  "fuzzel",
+  "waybar",
+  "mako-notifier",
+  "grim",
+  "slurp",
+  "wl-clipboard",
+  "kitty",
+]
+full = ["nwg-look", "qt6ct", "imv"]
+
+[apps]
+owns = []
+categories = []

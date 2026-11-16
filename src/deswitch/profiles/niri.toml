@@ -6,10 +6,11 @@
 id = "niri"
 name = "niri"
 desktop_token = "niri"
+description = "Scrollable tiling compositor, keyboard-first."
 session_files = ["/usr/share/wayland-sessions/niri.desktop"]
 display_managers = []
 
-[packages]
+[packages.arch]
 core = [
   "niri",
   "xdg-desktop-portal-gnome",

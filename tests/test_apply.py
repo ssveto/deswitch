@@ -102,7 +102,7 @@ def test_pacman_failure_leaves_incomplete_and_a_log(tmp_path: Path):
     assert code == 1
     assert state.get("hyprland").status == "incomplete"
     errors = [event for event in events if event["event"] == "error"]
-    assert any(event["code"] == "pacman_failed" for event in errors)
+    assert any(event["code"] == "package_manager_failed" for event in errors)
     assert any("target not found" in str(event.get("detail")) for event in errors)
     assert list((tmp_path / "log").glob("*.log"))
 
@@ -262,3 +262,16 @@ def test_previously_present_packages_are_not_recorded_as_added(tmp_path: Path):
     _, _, state = run(tmp_path, the_plan)
     assert state.get("hyprland").added == ("fuzzel",)
     assert state.get("hyprland").previously_present == ("hyprland",)
+
+
+def test_applier_follows_the_backend_named_in_the_plan(tmp_path: Path):
+    applier = Applier(
+        plan(package_manager="apt"),
+        executor=RecordingExecutor(),
+        state_path=tmp_path / "state.json",
+        log_dir=tmp_path / "log",
+        lock_path=tmp_path / "lock",
+        dm_unit_path=tmp_path / "display-manager.service",
+    )
+    assert applier.package_manager.id == "apt"
+    assert applier.package_manager.binary == "apt-get"

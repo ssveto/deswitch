@@ -1,7 +1,8 @@
 """Package-manager interface.
 
-Arch is the only implementation for now, but the planner and helper talk to this
-Protocol so a second backend never requires touching the pipeline.
+Pacman and apt both implement this Protocol; the planner and helper never name
+a specific backend, so adding a third one does not require touching the
+pipeline.
 """
 
 from __future__ import annotations
@@ -14,6 +15,11 @@ from typing import Protocol
 
 class PackageManagerError(Exception):
     """The package manager could not be queried reliably."""
+
+
+# Backends deswitch knows how to drive. A plan names one so the privileged
+# helper never has to guess from /etc/os-release.
+KNOWN_BACKENDS = ("arch", "apt")
 
 
 @dataclass(frozen=True)
@@ -31,6 +37,7 @@ class Resolved:
 
 
 class PackageManager(Protocol):
+    id: str
     binary: str
 
     def is_available(self) -> bool: ...
